@@ -933,7 +933,14 @@ object NovelSources {
                     val sel = segs.dropLast(1).joinToString("@")
                     extractAttr(select(root, sel), attr)
                 } else {
-                    extractAttr(select(root, cleaned), "text")
+                    // Bare attribute names (e.g. `onclick`, `data-src`) are attributes in
+                    // Legado source rules, not CSS selectors; fall back to selecting a tag.
+                    val attrName = cleaned.removePrefix("abs:").trim()
+                    if (Regex("^[A-Za-z_][A-Za-z0-9_:-]*$").matches(attrName) && root.hasAttr(attrName)) {
+                        extractAttr(listOf(root), cleaned)
+                    } else {
+                        extractAttr(select(root, cleaned), "text")
+                    }
                 }
             }
         }
@@ -1232,8 +1239,15 @@ object NovelSources {
                 var url = chapter.url; val seen = hashSetOf<String>(); val parts = arrayListOf<String>()
                 var extractedTitle = ""
                 var subText = ""
+                val contentRuleText = rules.optString("content").trimStart()
+                // A JS-only content rule computes its own request; pre-fetching chapter.url
+                // (an authenticated API URL for these sources) throws 403 before the script runs.
+                val jsOnlyContent = contentRuleText.startsWith("@js:", true) || contentRuleText.startsWith("<js>", true)
                 while (seen.size < 30 && seen.add(url)) {
-                    val resp = page(url, source, contentWebJs = webJs, contentSourceRegex = sourceRegex)
+                    val resp = if (jsOnlyContent && seen.size == 1)
+                        PageResponse("", url, emptyMap(), 200, ByteArray(0))
+                    else
+                        page(url, source, contentWebJs = webJs, contentSourceRegex = sourceRegex)
                     val doc = document(resp.text)
                     val raw = ruleValue(doc, rules.optString("content"), source, resp.url)
                     parts += cleanContentPreservingImages(raw, resp.url, keepImages = true)

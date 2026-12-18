@@ -356,7 +356,9 @@ internal class NovelScript(
                 val timeout = a.optLong("timeout", 0L).takeIf { it > 0L }
                 val rawUrl = str("url")
                 val effective = if (timeout != null && !rawUrl.contains(",{")) "$rawUrl,{\"timeout\":$timeout}" else rawUrl
-                return NovelSources.fetch(effective, source, key, page)
+                // Legado's java.ajax returns the response body even for 4xx/5xx; sources
+                // (e.g. 魔丸/书海阁) inspect the JSON error payload themselves.
+                return NovelSources.fetchResponse(effective, source, key, page, allowHttpError = true).text
             }
             "ajaxAll" -> {
                 val arr = a.optJSONArray("urls") ?: return JSONArray()
