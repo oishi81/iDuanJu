@@ -206,6 +206,15 @@ jobs:
           else
             echo "All x86_64 Mach-O slices in the bundle are <= macOS 10.15."
           fi
+          # 复验 App.framework 的外部符号表顺序：macOS 10.15/11.x 的经典 dyld 在没有 exports trie 时
+          # 做二分查找，gen_snapshot 写出的 kDart* 符号按地址序排列会让 kDartIsolateSnapshotData 查不到
+          # （启动 SIGSEGV 0x6b8）。build_macos.sh 在签名前已重排，这里只做校验。
+          APPBIN="${APP}/Contents/Frameworks/App.framework/App"
+          if [[ -f "${APPBIN}" ]]; then
+            python3 desktop/scripts/fix_macho_symbol_order.py --check "${APPBIN}" || bad=1
+          else
+            echo "WARNING: App.framework/App not found at ${APPBIN}"
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-macos-intel
