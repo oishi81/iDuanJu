@@ -592,6 +592,9 @@ struct FloatingAVPlayerRepresentable: NSViewRepresentable {
 
 // MARK: - 1:1 Mobile-Style Obsidian Doodle SwiftUI HUD for Independent Floating Panel
 
+// 悬浮 HUD 用到 Image(systemName:)、LazyVGrid/GridItem、.help(_:)、animation(_:value:) 等 macOS 11+
+// API，10.15 目标下必须整段标注可用性，调用点用 #available 保护。
+@available(macOS 11.0, *)
 struct FloatingPlayerOverlayView: View {
   @ObservedObject var store: FloatingPlayerStore
   @State private var scrubbing: Bool = false
@@ -1084,8 +1087,17 @@ final class FloatingVideoPanelController {
           result(FlutterError(code: "INVALID_ARGS", message: "missing url", details: nil))
           return
         }
-        self.openPanel(args: args, url: url)
-        result(true)
+        if #available(macOS 11.0, *) {
+          self.openPanel(args: args, url: url)
+          result(true)
+        } else {
+          // macOS 10.15 无 SwiftUI 悬浮 HUD：返回错误让 Dart 侧 catch 回退到主窗小窗播放。
+          result(FlutterError(
+            code: "MACOS_10_15_UNSUPPORTED",
+            message: "独立悬浮窗需要 macOS 11 及以上，已回退为主窗口小窗播放",
+            details: nil
+          ))
+        }
       case "loadEpisode":
         guard let args = call.arguments as? [String: Any],
               let url = args["url"] as? String else {
@@ -1127,6 +1139,7 @@ final class FloatingVideoPanelController {
     }
   }
 
+  @available(macOS 11.0, *)
   private func openPanel(args: [String: Any], url: String) {
     DispatchQueue.main.async { [weak self] in
       guard let self = self else { return }
