@@ -31,6 +31,15 @@ class LegadoSourceCompatRegressionsTest {
         assertEquals("403", out)
     }
 
+    @Test fun explicitCookieHeaderIsMergedWithCookieJar() {
+        assertEquals(
+            "novel_browser_device=dev; novel_front_proof=pf; novel_browser_token=tok",
+            NovelSources.mergeCookieHeaders("novel_browser_device=dev; novel_front_proof=pf", "novel_browser_token=tok")
+        )
+        assertEquals("a=override; b=2", NovelSources.mergeCookieHeaders("a=1; b=2", "a=override"))
+        assertEquals("x=1", NovelSources.mergeCookieHeaders("x=1", null))
+    }
+
     @Test fun jsOnlyContentRuleDoesNotPrefetchChapterUrl() {
         val s = NovelSources.import("""{
             "bookSourceUrl":"https://jsonly.test","bookSourceName":"JS正文",

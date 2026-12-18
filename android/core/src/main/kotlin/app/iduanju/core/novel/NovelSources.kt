@@ -354,22 +354,23 @@ object NovelSources {
                     val uri = URI(curAddress)
                     require(uri.scheme in listOf("https", "http") && !uri.host.isNullOrEmpty() && !blockedHost(uri.host)) { "书源地址无效或指向内网" }
                     val req = Request.Builder().url(curAddress).header("User-Agent", userAgent)
-                    var hasCookie = false
+                    var headerCookie: String? = null
                     if (uri.host == originalHost) {
                         for (name in headersJson.keys()) {
-                            if (name.equals("Cookie", true)) hasCookie = true
-                            req.header(name, headersJson.get(name).toString())
+                            if (name.equals("Cookie", true)) headerCookie = headersJson.get(name).toString()
+                            else req.header(name, headersJson.get(name).toString())
                         }
                         opt.headers?.let { extra ->
                             for (name in extra.keys()) {
-                                if (name.equals("Cookie", true)) hasCookie = true
-                                req.header(name, extra.get(name).toString())
+                                if (name.equals("Cookie", true)) headerCookie = extra.get(name).toString()
+                                else req.header(name, extra.get(name).toString())
                             }
                         }
                     }
-                    if (!hasCookie && source.enabledCookieJar) {
-                        LegadoCookies.cookieHeader(curAddress)?.let { req.header("Cookie", it) }
-                    }
+                    // Explicit Cookie headers in sources (e.g. 书海阁 only writing novel_browser_token)
+                    // must not drop device/proof cookies tracked by CookieJar; merge instead.
+                    val jarCookie = if (source.enabledCookieJar) LegadoCookies.cookieHeader(curAddress) else null
+                    mergeCookieHeaders(jarCookie, headerCookie)?.let { req.header("Cookie", it) }
                     when {
                         hop == 0 && verb == "POST" -> {
                             val rawBody = opt.body.orEmpty()
@@ -427,6 +428,25 @@ object NovelSources {
             }
         }
         throw lastError ?: IllegalStateException("书源请求失败")
+    }
+
+    /** Merge CookieJar cookies with explicit `Cookie` header pairs (explicit wins on same name). */
+    internal fun mergeCookieHeaders(jar: String?, explicit: String?): String? {
+        if (jar.isNullOrBlank() && explicit.isNullOrBlank()) return null
+        val pairs = LinkedHashMap<String, String>()
+        fun add(raw: String?) {
+            if (raw.isNullOrBlank()) return
+            for (part in raw.split(';')) {
+                val eq = part.indexOf('=')
+                if (eq <= 0) continue
+                val k = part.substring(0, eq).trim()
+                if (k.isNotEmpty()) pairs[k] = part.substring(eq + 1).trim()
+            }
+        }
+        add(jar)
+        add(explicit)
+        if (pairs.isEmpty()) return null
+        return pairs.entries.joinToString("; ") { "${it.key}=${it.value}" }
     }
 
     private fun mergeOptions(base: LegadoUrlOption, extra: LegadoUrlOption): LegadoUrlOption {
