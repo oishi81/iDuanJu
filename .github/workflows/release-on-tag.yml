@@ -125,8 +125,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop/rust
+      # Pinned: Flutter >= 3.47 raises the macOS deployment target to 12.0 and
+      # pulls packages that need Dart 3.13+. 3.44.9 (Dart 3.12.2) still ships a
+      # 10.15-capable FlutterMacOS.framework and keeps Intel macOS 10.15 usable.
       - uses: subosito/flutter-action@v2
         with:
+          flutter-version: '3.44.9'
           channel: stable
           cache: true
       - name: Run Rust & Flutter desktop checks
@@ -161,8 +165,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop/rust
+      # Pinned: Flutter >= 3.47 raises the macOS deployment target to 12.0 and
+      # pulls packages that need Dart 3.13+. 3.44.9 (Dart 3.12.2) still ships a
+      # 10.15-capable FlutterMacOS.framework and keeps Intel macOS 10.15 usable.
       - uses: subosito/flutter-action@v2
         with:
+          flutter-version: '3.44.9'
           channel: stable
           cache: true
       - name: Assert runner is Intel x86_64
@@ -172,6 +180,19 @@ jobs:
           arch="$(uname -m)"
           echo "Runner architecture: ${arch}"
           test "${arch}" = "x86_64"
+      - name: Lower deployment target to macOS 10.15 (Intel only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Flutter 3.44.9 defaults the macOS Runner to 12.0. Intel Macs still on 10.15 can run
+          # the app when every Mach-O slice is stamped <= 10.15 (the x86_64 FlutterMacOS slice
+          # and all pods we ship are). Patched at build time so the arm64 job (11.0+ slices) is
+          # left untouched.
+          /usr/bin/sed -i '' "s/platform :osx, '12.0'/platform :osx, '10.15'/" desktop/macos/Podfile
+          /usr/bin/sed -i '' 's/MACOSX_DEPLOYMENT_TARGET = 12.0/MACOSX_DEPLOYMENT_TARGET = 10.15/g' \
+            desktop/macos/Runner.xcodeproj/project.pbxproj
+          grep -n "platform :osx" desktop/macos/Podfile
+          echo "deployment target overrides: $(grep -c 'MACOSX_DEPLOYMENT_TARGET = 10.15' desktop/macos/Runner.xcodeproj/project.pbxproj)"
       - name: Run Rust & Flutter desktop checks
         shell: bash
         run: |
@@ -186,6 +207,29 @@ jobs:
           set -euo pipefail
           chmod +x desktop/scripts/build_macos.sh
           desktop/scripts/build_macos.sh --dmg "$RUNNER_TEMP/dist-macos-intel" "${PUSHED_TAG#v}"
+      - name: Verify app is macOS 10.15 compatible
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="desktop/build/macos/Build/Products/Release/iduanju_desktop.app"
+          plutil -p "${APP}/Contents/Info.plist" | grep -E 'LSMinimumSystemVersion'
+          bad=0
+          while IFS= read -r -d '' bin; do
+            if ! file -b "${bin}" | grep -q 'Mach-O'; then continue; fi
+            if ! lipo -archs "${bin}" | grep -qw x86_64; then
+              echo "TOO NEW (no x86_64 slice): ${bin}"; bad=1; continue
+            fi
+            minos="$(vtool -show-build "${bin}" 2>/dev/null | awk '/minos/{print $2; exit}')"
+            [[ -z "${minos}" ]] && continue
+            if awk -v m="${minos}" 'BEGIN{split(m,a,"."); exit !((a[1]*10000+a[2]*100) > 101500)}'; then
+              echo "TOO NEW: ${bin} requires macOS ${minos}"; bad=1
+            fi
+          done < <(find "${APP}/Contents" \( -type f -o -type l \) \( -name '*.dylib' -o -path '*.framework/*' -o -perm -111 \) -print0)
+          if [[ "${bad}" -ne 0 ]]; then
+            echo "ERROR: bundle contains binaries that will not load on macOS 10.15" >&2
+            exit 1
+          fi
+          echo "All Mach-O slices in the bundle are <= macOS 10.15 and include x86_64."
       - name: Verify Intel DMG
         shell: bash
         run: |
@@ -245,8 +289,12 @@ jobs:
           SH
           chmod +x "$shim/unzip"
           echo "$RUNNER_TEMP\\unzip-shim" >> "$GITHUB_PATH"
+      # Pinned: Flutter >= 3.47 raises the macOS deployment target to 12.0 and
+      # pulls packages that need Dart 3.13+. 3.44.9 (Dart 3.12.2) still ships a
+      # 10.15-capable FlutterMacOS.framework and keeps Intel macOS 10.15 usable.
       - uses: subosito/flutter-action@v2
         with:
+          flutter-version: '3.44.9'
           channel: stable
           cache: true
       - name: Build Windows release installer EXE and portable ZIP
