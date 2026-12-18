@@ -409,7 +409,12 @@ object NovelSources {
                             } ?: ByteArray(0)
                             val text = if (!opt.type.isNullOrBlank()) bytes.joinToString("") { "%02x".format(it) }
                             else decode(bytes, opt.charset, response.header("Content-Type"))
-                            val respHeaders = response.headers.names().associateWith { response.header(it).orEmpty() }
+                            // 同一响应可能有多个 Set-Cookie（如书旗的 csrfToken / shuqi_token / shuqi_user_id），
+                            // response.header() 只返回最后一个，会让 Token() 读不到 shuqi_token；多值时合并成多行。
+                            val respHeaders = response.headers.names().associateWith { name ->
+                                val values = response.headers.values(name)
+                                if (values.size > 1) values.joinToString("\n") else values.firstOrNull().orEmpty()
+                            }
                             LegadoTools.emitDebug("http", "[${built.method} ${response.code}] $curAddress (${System.currentTimeMillis() - t0}ms, ${bytes.size}B)")
                             return applyBodyJs(PageResponse(text, curAddress, respHeaders, response.code, bytes), opt, source, key, page)
                         }
@@ -997,11 +1002,21 @@ object NovelSources {
     internal fun stripInvisible(text: String) = text.replace(Regex("[\\u00AD\\u200B-\\u200F\\u2060\\uFEFF]"), "")
 
     internal fun page(raw: String, source: NovelSource, key: String = "", page: Int = 1, contentWebJs: String? = null, contentSourceRegex: String? = null): PageResponse {
-        val response = fetchResponse(raw, source, key, page, contentWebJs = contentWebJs, contentSourceRegex = contentSourceRegex)
+        val check = source.json.optString("loginCheckJs").trim().takeIf { it.isNotEmpty() && it != "null" }
+        // 带 loginCheckJs 的源（如书旗）自己解析 4xx 响应体并刷新登录头；Legado 这里也是
+        // 先拿到响应、跑 loginCheckJs 再继续，不直接抛「书源 HTTP 401」。
+        var response = fetchResponse(raw, source, key, page, contentWebJs = contentWebJs, contentSourceRegex = contentSourceRegex, allowHttpError = check != null)
         NovelScript.src.set(response.text)
-        val check = source.json.optString("loginCheckJs").trim().takeIf { it.isNotEmpty() && it != "null" } ?: return response
+        if (check == null) return response
+        val before = LegadoLogin.loginHeader(source).toString()
         val code = "result = __strResponse(result);\n" + script(check)
         val value = NovelScript(source, response.url, key, page).eval(code, JSONObject().put("url", response.url).put("body", response.text).put("code", response.status))
+        if (LegadoLogin.loginHeader(source).toString() != before) {
+            // loginCheckJs 调了 Token()/login() 刷新登录头：用新凭据重试一次，仍是 4xx 则照常抛错
+            response = fetchResponse(raw, source, key, page, contentWebJs = contentWebJs, contentSourceRegex = contentSourceRegex)
+            NovelScript.src.set(response.text)
+            return response
+        }
         val body = (value as? JSONObject)?.optString("__body")?.takeIf { (value as JSONObject).has("__body") } ?: (value as? String)?.takeIf { it.isNotEmpty() }
         return (if (body == null) response else response.copy(text = body)).also { NovelScript.src.set(it.text) }
     }

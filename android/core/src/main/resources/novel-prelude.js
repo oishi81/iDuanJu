@@ -14,12 +14,24 @@
         const cookieMap = () => {
             const out = {};
             const sc = lowerMap['set-cookie'] || '';
-            for (const part of str(sc).split(/\n|,(?=[^ ;]+=)/)) {
-                const kv = part.split(';')[0].trim();
-                const eq = kv.indexOf('=');
+            // Rhino 的 ES6 支持有坑：for-of 和循环体里的 const 会让 parts[i] 每轮都取到第一项，
+            // 这里统一用 var 写法（实测同样逻辑在 var 下正常）。
+            var parts = str(sc).split(/\n|,(?=[^ ;]+=)/);
+            for (var i = 0; i < parts.length; i++) {
+                var kv = parts[i].split(';')[0].trim();
+                var eq = kv.indexOf('=');
                 if (eq > 0) out[kv.slice(0, eq).trim()] = kv.slice(eq + 1).trim();
             }
-            return __jmap(out);
+            const keys = Object.keys(out);
+            const map = __jmap(out);
+            // 变种 App 的 cookies() 是 Java Map，toString() 形如 `k=v,k2=v2`；
+            // 书旗 Token() 用 /shuqi_token=([^,]*)/ 解析，plain object 会得到 [object Object] 直接抛错。
+            // 必须用 defineProperty（不可枚举），否则 keys 会把自己算进去。
+            Object.defineProperty(map, 'toString', {
+                value: () => keys.map(k => k + '=' + out[k]).join(','),
+                enumerable: false, writable: true, configurable: true,
+            });
+            return map;
         };
         const o = {
             __url: finalUrl,
@@ -449,7 +461,12 @@
         src.putLoginInfo = (v) => { call('putLoginInfo', { v: str(v) }); return true; };
         src.removeLoginInfo = () => call('putLoginInfo', { v: '' });
         src.getLoginHeader = () => call('loginHeader', null);
-        src.getLoginHeaderMap = () => __jmap(parseObj(call('loginHeader', null)));
+        // Legado 的 getLoginHeaderMap() 在未登录时返回 null；书旗 GetUrl 用 `== null` 判断是否需要 Token()，
+        // 以前这里恒返回空对象导致 Token() 永不执行、后续接口 401。
+        src.getLoginHeaderMap = () => {
+            const o = parseObj(call('loginHeader', null));
+            return Object.keys(o).length ? __jmap(o) : null;
+        };
         src.putLoginHeader = (v) => call('putLoginHeader', { v: str(v) });
         src.removeLoginHeader = () => call('putLoginHeader', { v: '' });
         src.getLoginJs = () => src.loginUrl || '';
