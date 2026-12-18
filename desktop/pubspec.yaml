@@ -29,6 +29,11 @@ dev_dependencies:
     sdk: flutter
   flutter_lints: ^6.0.0
 
+dependency_overrides:
+  # 2.6.0+ 改用 Dart native assets（objective_c），生成的 objective_c.framework 最低
+  # macOS 13.0，会让 macOS 10.15 的 Intel 包启动即被 dyld 拒绝；2.5.1 仍是纯 Swift 插件。
+  path_provider_foundation: 2.5.1
+
 flutter:
   uses-material-design: true
   assets:
