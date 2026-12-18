@@ -10,9 +10,11 @@ LC_DYSYMTAB 里的 4 个外部符号按「地址顺序」排列：
     _kDartVmSnapshotData
     _kDartIsolateSnapshotData
 
-macOS 12 之前的 dyld（dyld-733 / dyld-832 等，即 Catalina、Big Sur）在
-没有 exports trie 时会走 classic loader，dlsym 对外部符号表做**二分查找**，
-而二分查找要求这张表按名字排序。按上面的顺序，
+macOS 12 之前的 dyld（dyld-733 / dyld-832 等，即 Catalina、Big Sur）只认
+LC_DYLD_INFO 的 export trie，不认识 macOS 12 才有的 LC_DYLD_EXPORTS_TRIE；
+没有可用的 export trie 时走 classic loader，dlsym 对外部符号表做**二分查找**
+（它把「没有 TOC 的 dylib」当成可执行文件处理），而二分查找要求这张表按名字
+排序。按上面的顺序，
 _kDartIsolateSnapshotData 查不到 → 引擎报
 "Isolate snapshot invalid" → 随后空指针崩溃（KERN_INVALID_ADDRESS 0x6b8）。
 
@@ -122,8 +124,17 @@ def dysymtab(data, base, end):
     raise MachOError("no LC_DYSYMTAB")
 
 
-def has_export_trie(data, base, end):
-    return any(cmd in EXPORT_TRIE_CMDS for cmd, _, _ in load_commands(data, base, end))
+def has_legacy_export_info(data, base, end):
+    """老 dyld（dyld-733 / dyld-832，即 macOS 10.15 / 11.x）只认 LC_DYLD_INFO(_ONLY)
+    里的 export trie；它不认识 macOS 12 才有的 LC_DYLD_EXPORTS_TRIE，会退化成
+    对 LC_DYSYMTAB 外部符号表做二分查找。所以只有 LC_DYLD_INFO 带非 0 export
+    时才认为老系统不需要排序。"""
+    for cmd, off, _ in load_commands(data, base, end):
+        if cmd in (0x22, 0x80000022):  # LC_DYLD_INFO / LC_DYLD_INFO_ONLY
+            export_size = struct.unpack_from("<I", data, off + 48)[0]
+            if export_size:
+                return True
+    return False
 
 
 def name_of(data, stroff, strsize, n_strx):
@@ -138,8 +149,8 @@ def name_of(data, stroff, strsize, n_strx):
 
 def sort_slice(data, base, end, check_only):
     """返回改动过的切片数（0/1）。不改动 data 当 check_only。"""
-    if has_export_trie(data, base, end):
-        # linker 产出的镜像（有 exports trie）：老 dyld 不需要二分查找。
+    if has_legacy_export_info(data, base, end):
+        # 老 dyld 能直接读 LC_DYLD_INFO 的 export trie，不依赖符号表顺序。
         return 0
     symoff, nsyms, stroff, strsize = symtab(data, base, end)
     dy = dysymtab(data, base, end)
@@ -212,7 +223,7 @@ def main(argv):
                 print(f"FAIL: {path} has unsorted external symbols")
                 rc = 1
             else:
-                print(f"OK: {path} external symbols sorted (or exports trie present)")
+                print(f"OK: {path} external symbols sorted (or LC_DYLD_INFO export trie present)")
             continue
         if changed:
             with open(path, "wb") as f:
