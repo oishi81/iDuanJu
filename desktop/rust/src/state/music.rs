@@ -1195,15 +1195,29 @@ impl CoreEngine {
                 "high" | "exhigh" | "320k" => "320k",
                 _ => "128k",
             };
+            let lx_hash = if extra_hash.is_empty() { song_id.as_str() } else { extra_hash.as_str() };
             let song_info = json!({
-                "songmid": song_id,
                 "id": song_id,
-                "hash": if extra_hash.is_empty() { &song_id } else { &extra_hash },
+                "songmid": song_id,
+                "hash": lx_hash,
+                "strMediaMid": lx_hash,
                 "name": title,
-                "singer": artist
+                "singer": artist,
+                "artist": artist,
+                "albumName": "",
+                "interval": "",
+                "source": platform_code,
+                "img": "",
+                "meta": {
+                    "songId": song_id,
+                    "albumName": "",
+                    "picUrl": "",
+                    "hash": lx_hash,
+                    "strMediaMid": lx_hash
+                }
             });
             for lx in lx_scripts {
-                if let Ok(u) = invoke_lx_source(
+                match invoke_lx_source(
                     lx.script.clone(),
                     platform_code.clone(),
                     song_info.clone(),
@@ -1211,16 +1225,36 @@ impl CoreEngine {
                 )
                 .await
                 {
-                    return Ok(json!(MusicResolveResult {
-                        url: u.clone(),
-                        proxied_url: Some(u),
-                        headers: HashMap::new(),
-                        quality: format!("{} · {}", lx_quality, lx.name),
-                        entitlement: "full".into(),
-                        actual_source: lx.name,
-                        cover: None,
-                        album: None,
-                    }));
+                    Ok((u, lx_headers)) => {
+                        let proxied_url =
+                            if lx_headers.is_empty() && !crate::net_proxy::should_proxy_external_streams() {
+                                Some(u.clone())
+                            } else {
+                                Some(self.proxy.register_stream(ProxyTicket {
+                                    url: u.clone(),
+                                    headers: lx_headers.clone(),
+                                    format: "audio".into(),
+                                    ..Default::default()
+                                }))
+                            };
+                        return Ok(json!(MusicResolveResult {
+                            url: u,
+                            proxied_url,
+                            headers: lx_headers,
+                            quality: format!("{} · {}", lx_quality, lx.name),
+                            entitlement: "full".into(),
+                            actual_source: lx.name,
+                            cover: None,
+                            album: None,
+                        }));
+                    }
+                    Err(e) => {
+                        self.push_log(
+                            "music",
+                            "LX",
+                            &format!("洛雪音源 [{}] 解析失败：{}", lx.name, e),
+                        );
+                    }
                 }
             }
         }
@@ -1456,33 +1490,57 @@ impl CoreEngine {
                 "high" | "exhigh" | "320k" => "320k",
                 _ => "128k",
             };
+            let lx_hash = if extra_hash.is_empty() { song_id.as_str() } else { extra_hash.as_str() };
             let song_info = json!({
-                "songmid": song_id,
                 "id": song_id,
-                "hash": if extra_hash.is_empty() { &song_id } else { &extra_hash },
+                "songmid": song_id,
+                "hash": lx_hash,
+                "strMediaMid": lx_hash,
                 "name": title,
-                "singer": artist
+                "singer": artist,
+                "artist": artist,
+                "albumName": "",
+                "interval": "",
+                "source": platform_code,
+                "img": "",
+                "meta": {
+                    "songId": song_id,
+                    "albumName": "",
+                    "picUrl": "",
+                    "hash": lx_hash,
+                    "strMediaMid": lx_hash
+                }
             });
             let lx_futs = lx_scripts.into_iter().map(|lx| {
                 let pc = platform_code.clone();
                 let si = song_info.clone();
                 let lq = lx_quality.to_string();
                 async move {
-                    let u = invoke_lx_source(lx.script.clone(), pc, si, lq.clone())
+                    let (u, hdrs) = invoke_lx_source(lx.script.clone(), pc, si, lq.clone())
                         .await
                         .ok()?;
-                    Some((lx, lq, u))
+                    Some((lx, lq, u, hdrs))
                 }
             });
             for item in join_all(lx_futs).await.into_iter().flatten() {
-                let (lx, lq, u) = item;
+                let (lx, lq, u, lx_headers) = item;
                 if is_safe_playback_url(&u, true) && seen_urls.insert(u.clone()) {
+                    let proxied_url = if lx_headers.is_empty() {
+                        u.clone()
+                    } else {
+                        self.proxy.register_stream(ProxyTicket {
+                            url: u.clone(),
+                            headers: lx_headers.clone(),
+                            format: "audio".into(),
+                            ..Default::default()
+                        })
+                    };
                     alts.push(json!({
                         "id": format!("alt_lx_{}", lx.id),
                         "sourceLabel": format!("洛雪 · {}", lx.name),
                         "lxSourceId": lx.id,
                         "url": u,
-                        "proxiedUrl": u,
+                        "proxiedUrl": proxied_url,
                         "quality": format!("{} · {}", lq, lx.name),
                         "entitlement": "full",
                         "title": title,

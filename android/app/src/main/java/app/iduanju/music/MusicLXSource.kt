@@ -721,7 +721,10 @@ object LXMusicRuntime {
             g.setInterval = () => iid++;
             g.clearInterval = () => {};
           }
-          if (typeof g.console === 'undefined') g.console = { log: () => {}, warn: () => {}, error: () => {}, info: () => {}, debug: () => {}, table: () => {}, trace: () => {} };
+          if (typeof g.console === 'undefined') {
+            const _noop = () => {};
+            g.console = { log: _noop, warn: _noop, error: _noop, info: _noop, debug: _noop, table: _noop, trace: _noop, group: _noop, groupEnd: _noop, groupCollapsed: _noop, time: _noop, timeEnd: _noop, count: _noop, dir: _noop, assert: _noop, clear: _noop };
+          }
           if (typeof g.fetch === 'undefined') {
             g.fetch = (url, init) => {
               init = init || {};

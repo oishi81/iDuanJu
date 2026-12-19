@@ -863,13 +863,525 @@ async fn fnos_resolve_stream(cfg: &NasMusicConfig, track_id: &str) -> Result<Mus
     })
 }
 
-/// Evaluates an LX Music (`globalThis.lx`) custom JS audio source script for a given track (`kw`/`kg`/`tx`/`wy`/`mg`).
+/// 桌面端 LX Music（`globalThis.lx`）自定义音源沙箱。
+/// 与 Android `MusicLXSource.kt` 的宿主能力对齐：b64 / crypto(md5, randomBytes, aes, rsa) / zlib / http，
+/// 并在 JS 侧补齐 Buffer、URL、document、localStorage、fetch、lx.utils 等常用 polyfill。
+fn lx_host_call(
+    name: &str,
+    args_json: &str,
+    client: &reqwest::Client,
+    rt: &tokio::runtime::Handle,
+) -> String {
+    use rand::RngCore;
+    let a: Value = serde_json::from_str(args_json).unwrap_or(json!({}));
+    let s = |k: &str, d: &str| -> String {
+        match a.get(k) {
+            Some(Value::String(v)) => v.clone(),
+            Some(Value::Null) | None => d.to_string(),
+            Some(v) => v.to_string(),
+        }
+    };
+    let quote = |v: String| serde_json::to_string(&v).unwrap_or_else(|_| "\"\"".to_string());
+    let err = |m: String| format!("__ERR__{}", m);
+    match name {
+        "b64.enc" => {
+            let enc = s("enc", "utf8");
+            match decode_bytes(&s("text", ""), Some(&enc)).and_then(|b| encode_bytes(&b, Some("base64"))) {
+                Ok(v) => quote(v),
+                Err(e) => err(e),
+            }
+        }
+        "b64.dec" => {
+            let enc = s("enc", "utf8");
+            match decode_bytes(&s("b64", ""), Some("base64")).and_then(|b| encode_bytes(&b, Some(&enc))) {
+                Ok(v) => quote(v),
+                Err(e) => err(e),
+            }
+        }
+        "crypto.md5" => match hash_bytes("md5", s("text", "").as_bytes()) {
+            Ok(b) => quote(hex::encode(b)),
+            Err(e) => err(e),
+        },
+        "crypto.randomBytes" => {
+            let n = a.get("size").and_then(|v| v.as_u64()).unwrap_or(16).clamp(1, 4096) as usize;
+            let mut buf = vec![0u8; n];
+            rand::thread_rng().fill_bytes(&mut buf);
+            quote(encode_bytes(&buf, Some("base64")).unwrap_or_default())
+        }
+        "crypto.aes" => {
+            let enc = s("op", "encrypt") != "decrypt";
+            let raw_mode = s("mode", "aes-128-ecb").to_ascii_lowercase();
+            let mode = if raw_mode.contains("ecb") {
+                "ecb"
+            } else if raw_mode.contains("ctr") {
+                "ctr"
+            } else if raw_mode.contains("gcm") {
+                "gcm"
+            } else {
+                "cbc"
+            };
+            let data = decode_bytes(&s("data", ""), Some("base64")).unwrap_or_default();
+            let key = decode_bytes(&s("key", ""), Some("base64")).unwrap_or_default();
+            let ivs = s("iv", "");
+            let iv = if ivs.is_empty() {
+                None
+            } else {
+                decode_bytes(&ivs, Some("base64")).ok()
+            };
+            let pad = mode != "ctr" && mode != "gcm";
+            match aes_crypt(enc, mode, &key, iv.as_deref(), &data, pad)
+                .and_then(|b| encode_bytes(&b, Some("base64")))
+            {
+                Ok(v) => quote(v),
+                Err(e) => err(e),
+            }
+        }
+        "crypto.rsa" => {
+            let data = decode_bytes(&s("data", ""), Some("base64")).unwrap_or_default();
+            match crate::crypto_host::rsa_encrypt(&s("key", ""), &data, false)
+                .and_then(|b| encode_bytes(&b, Some("base64")))
+            {
+                Ok(v) => quote(v),
+                Err(e) => err(e),
+            }
+        }
+        "zlib.inflate" => {
+            use std::io::Read;
+            let data = decode_bytes(&s("data", ""), Some("base64")).unwrap_or_default();
+            let mut out = Vec::new();
+            match flate2::read::ZlibDecoder::new(&data[..]).read_to_end(&mut out) {
+                Ok(_) => quote(encode_bytes(&out, Some("base64")).unwrap_or_default()),
+                Err(e) => err(format!("zlib inflate 失败：{}", e)),
+            }
+        }
+        "zlib.deflate" => {
+            use std::io::Write;
+            let data = decode_bytes(&s("data", ""), Some("base64")).unwrap_or_default();
+            let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+            match enc.write_all(&data).and_then(|_| enc.finish()) {
+                Ok(out) => quote(encode_bytes(&out, Some("base64")).unwrap_or_default()),
+                Err(e) => err(format!("zlib deflate 失败：{}", e)),
+            }
+        }
+        "http" => {
+            let url = s("url", "");
+            if std::env::var("LX_DEBUG").is_ok() {
+                eprintln!("[lx http] {} {} keys={:?}", s("method", "GET"), url, a.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()).unwrap_or_default());
+            }
+            let Ok(parsed) = Url::parse(&url) else {
+                return json!({ "error": "invalid url" }).to_string();
+            };
+            if is_blocked_private_host(parsed.host_str().unwrap_or("")) {
+                return json!({ "error": "blocked private host" }).to_string();
+            }
+            let method = s("method", "GET").to_ascii_uppercase();
+            let m = reqwest::Method::from_bytes(method.as_bytes()).unwrap_or(reqwest::Method::GET);
+            let mut b = client.request(m, parsed);
+            if let Some(hdrs) = a.get("headers").and_then(|v| v.as_object()) {
+                for (k, v) in hdrs {
+                    let val = v
+                        .as_str()
+                        .map(|x| x.to_string())
+                        .unwrap_or_else(|| v.to_string());
+                    b = b.header(k.as_str(), val);
+                }
+            }
+            let form_pairs = |obj: &serde_json::Map<String, Value>| -> Vec<(String, String)> {
+                obj.iter()
+                    .map(|(k, v)| {
+                        (
+                            k.clone(),
+                            v.as_str()
+                                .map(|x| x.to_string())
+                                .unwrap_or_else(|| v.to_string()),
+                        )
+                    })
+                    .collect()
+            };
+            if let Some(body) = a.get("body") {
+                if let Some(bs) = body.as_str() {
+                    b = b.body(bs.to_string());
+                } else if !body.is_null() {
+                    b = b.body(body.to_string());
+                }
+            } else if let Some(form) = a.get("form").and_then(|v| v.as_object()) {
+                b = b.form(&form_pairs(form));
+            } else if let Some(fd) = a.get("formData").and_then(|v| v.as_object()) {
+                b = b.form(&form_pairs(fd));
+            }
+            let timeout_ms = a
+                .get("timeout")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(15000)
+                .clamp(1000, 30000);
+            let sent = rt.block_on(async move {
+                tokio::time::timeout(std::time::Duration::from_millis(timeout_ms), b.send()).await
+            });
+            match sent {
+                Ok(Ok(resp)) => {
+                    let status = resp.status();
+                    let code = status.as_u16();
+                    let reason = status.canonical_reason().unwrap_or("").to_string();
+                    let mut headers = serde_json::Map::new();
+                    for (k, v) in resp.headers() {
+                        if let Ok(s) = v.to_str() {
+                            headers.insert(k.as_str().to_ascii_lowercase(), json!(s));
+                        }
+                    }
+                    let text = rt.block_on(async { resp.text().await.unwrap_or_default() });
+                    if std::env::var("LX_DEBUG").is_ok() {
+                        eprintln!("[lx http resp] {} {} -> {}", code, url, text.chars().take(160).collect::<String>());
+                    }
+                    json!({
+                        "statusCode": code,
+                        "statusMessage": reason,
+                        "headers": headers,
+                        "body": text
+                    })
+                    .to_string()
+                }
+                Ok(Err(e)) => {
+                    if std::env::var("LX_DEBUG").is_ok() { eprintln!("[lx http err] {}", e); }
+                    json!({ "error": e.to_string() }).to_string()
+                }
+                Err(_) => json!({ "error": "timeout" }).to_string(),
+            }
+        }
+        other => err(format!("Unsupported LX host capability: {}", other)),
+    }
+}
+
+const LX_PRELUDE: &str = r##"
+(function(g) {
+  const EVENT_NAMES = { request: 'request', inited: 'inited', updateAlert: 'updateAlert' };
+  let _requestHandler = null;
+  let _initedData = null;
+  let _updateAlert = null;
+  let _dispatching = false;
+  function lxCall(name, args) {
+    const raw = g.__lxHost(name, JSON.stringify(args || {}));
+    if (typeof raw === 'string' && raw.startsWith('__ERR__')) throw new Error(raw.slice(7));
+    return raw ? JSON.parse(raw) : null;
+  }
+  function bytesFromAny(obj) {
+    if (obj instanceof Uint8Array) return obj;
+    if (ArrayBuffer.isView(obj)) return new Uint8Array(obj.buffer, obj.byteOffset, obj.byteLength);
+    if (obj instanceof ArrayBuffer) return new Uint8Array(obj);
+    if (Array.isArray(obj)) return new Uint8Array(obj);
+    return new Uint8Array(0);
+  }
+  function toBase64(data) {
+    if (typeof data === 'string') return lxCall('b64.enc', { text: data, enc: 'utf8' });
+    const u8 = bytesFromAny(data);
+    let bin = '';
+    for (let i = 0; i < u8.length; i++) bin += String.fromCharCode(u8[i]);
+    return lxCall('b64.enc', { text: bin, enc: 'latin1' });
+  }
+  function fromBase64(b64) {
+    const bin = lxCall('b64.dec', { b64: String(b64 || ''), enc: 'latin1' });
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i) & 0xff;
+    out.toString = (fmt) => lxBufToString(out, fmt);
+    return out;
+  }
+  function lxBufFrom(data, encoding) {
+    if (data instanceof Uint8Array || Array.isArray(data)) {
+      const c = new Uint8Array(data);
+      c.toString = (fmt) => lxBufToString(c, fmt);
+      return c;
+    }
+    const enc = String(encoding || 'utf8').toLowerCase();
+    const b64 = lxCall('b64.enc', { text: String(data || ''), enc: enc === 'utf-8' ? 'utf8' : enc });
+    return fromBase64(b64);
+  }
+  function lxBufToString(buf, format) {
+    const enc = String(format || 'utf8').toLowerCase();
+    const b64 = toBase64(buf);
+    if (enc === 'base64') return b64;
+    return lxCall('b64.dec', { b64: b64, enc: enc === 'utf-8' ? 'utf8' : enc });
+  }
+  if (typeof g.Buffer === 'undefined') {
+    g.Buffer = {
+      from: (d, e) => lxBufFrom(d, e),
+      alloc: (size, fill) => {
+        const out = new Uint8Array(Number(size) || 0);
+        if (fill !== undefined) out.fill(typeof fill === 'number' ? fill : 0);
+        out.toString = (fmt) => lxBufToString(out, fmt);
+        return out;
+      },
+      byteLength: (d, e) => lxBufFrom(d, e).length,
+      isBuffer: (x) => x instanceof Uint8Array,
+      concat: (list) => {
+        const total = list.reduce((a, b) => a + b.length, 0);
+        const out = new Uint8Array(total);
+        let off = 0;
+        for (const b of list) { out.set(b, off); off += b.length; }
+        out.toString = (fmt) => lxBufToString(out, fmt);
+        return out;
+      },
+    };
+  }
+  if (typeof g.window === 'undefined') g.window = g;
+  if (typeof g.self === 'undefined') g.self = g;
+  if (typeof g.global === 'undefined') g.global = g;
+  if (typeof g.navigator === 'undefined') g.navigator = { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36', language: 'zh-CN', languages: ['zh-CN', 'zh'], platform: 'Win32', vendor: 'Google Inc.' };
+  if (typeof g.location === 'undefined') g.location = { href: 'https://localhost/', origin: 'https://localhost', protocol: 'https:', host: 'localhost', hostname: 'localhost', port: '', pathname: '/', search: '', hash: '' };
+  if (typeof g.screen === 'undefined') g.screen = { width: 1920, height: 1080, availWidth: 1920, availHeight: 1080, colorDepth: 24, pixelDepth: 24 };
+  if (typeof g.performance === 'undefined') g.performance = { now: () => Date.now(), timing: { navigationStart: Date.now() } };
+  if (typeof g.addEventListener === 'undefined') { g.addEventListener = () => {}; g.removeEventListener = () => {}; g.dispatchEvent = () => true; }
+  if (typeof g.localStorage === 'undefined') {
+    const _ls = Object.create(null);
+    g.localStorage = { getItem: (k) => (k in _ls ? _ls[k] : null), setItem: (k, v) => { _ls[String(k)] = String(v); }, removeItem: (k) => { delete _ls[String(k)]; }, clear: () => { for (const k in _ls) delete _ls[k]; }, key: (i) => Object.keys(_ls)[i] || null, get length() { return Object.keys(_ls).length; } };
+  }
+  if (typeof g.sessionStorage === 'undefined') g.sessionStorage = g.localStorage;
+  const _scriptInfo = JSON.parse(__LX_INFO_JSON__);
+  const _rawScript = _scriptInfo.rawScript || '';
+  if (typeof g.document === 'undefined') {
+    const _mkEl = (tag) => {
+      const el = {
+        tagName: String(tag || 'DIV').toUpperCase(), nodeName: String(tag || 'DIV').toUpperCase(), nodeType: 1,
+        style: {}, children: [], childNodes: [], attributes: Object.create(null), innerHTML: '', innerText: '', textContent: '', text: '', value: '', href: '', src: '',
+        setAttribute(k, v) { this.attributes[k] = String(v); this[k] = String(v); },
+        getAttribute(k) { return k in this.attributes ? this.attributes[k] : null; },
+        removeAttribute(k) { delete this.attributes[k]; },
+        appendChild(c) { this.children.push(c); this.childNodes.push(c); return c; },
+        removeChild(c) { return c; },
+        insertBefore(c) { this.children.push(c); return c; },
+        addEventListener() {}, removeEventListener() {},
+        querySelector() { return null; }, querySelectorAll() { return []; },
+        getElementsByTagName() { return []; }, getElementsByClassName() { return []; },
+        getContext() { return { fillText(){}, measureText(){ return { width: 0 }; }, fillRect(){}, getImageData(){ return { data: new Uint8ClampedArray(16) }; } }; },
+        toDataURL() { return 'data:image/png;base64,'; },
+      };
+      return el;
+    };
+    const _head = _mkEl('head'), _body = _mkEl('body'), _html = _mkEl('html');
+    const _scriptEl = _mkEl('script');
+    _scriptEl.innerText = _rawScript;
+    _scriptEl.textContent = _rawScript;
+    _scriptEl.innerHTML = _rawScript;
+    _scriptEl.text = _rawScript;
+    g.document = {
+      nodeType: 9, readyState: 'complete', cookie: '', title: '', referrer: '', domain: 'localhost',
+      location: g.location, defaultView: g, head: _head, body: _body, documentElement: _html,
+      currentScript: _scriptEl, scripts: [_scriptEl],
+      createElement: _mkEl, createElementNS: (_, t) => _mkEl(t),
+      createTextNode: (t) => ({ nodeType: 3, nodeValue: String(t || '') }),
+      createDocumentFragment: () => _mkEl('fragment'),
+      getElementById: () => null,
+      getElementsByTagName: (t) => String(t || '').toLowerCase() === 'script' ? [_scriptEl] : [],
+      getElementsByClassName: () => [],
+      querySelector: (s) => String(s || '').toLowerCase() === 'script' ? _scriptEl : null,
+      querySelectorAll: (s) => String(s || '').toLowerCase() === 'script' ? [_scriptEl] : [],
+      addEventListener: () => {}, removeEventListener: () => {},
+    };
+  }
+  if (typeof g.URLSearchParams === 'undefined') {
+    g.URLSearchParams = function URLSearchParams(init) {
+      this._p = [];
+      if (typeof init === 'string') {
+        const s = init.startsWith('?') ? init.slice(1) : init;
+        if (s) for (const part of s.split('&')) {
+          const idx = part.indexOf('=');
+          const k = decodeURIComponent((idx >= 0 ? part.slice(0, idx) : part).replace(/\+/g, ' '));
+          const v = decodeURIComponent((idx >= 0 ? part.slice(idx + 1) : '').replace(/\+/g, ' '));
+          this._p.push([k, v]);
+        }
+      } else if (init && typeof init === 'object') {
+        for (const k of Object.keys(init)) this._p.push([k, String(init[k])]);
+      }
+    };
+    g.URLSearchParams.prototype.append = function(k, v) { this._p.push([String(k), String(v)]); };
+    g.URLSearchParams.prototype.set = function(k, v) { this.delete(k); this._p.push([String(k), String(v)]); };
+    g.URLSearchParams.prototype.get = function(k) { const f = this._p.find((x) => x[0] === String(k)); return f ? f[1] : null; };
+    g.URLSearchParams.prototype.has = function(k) { return this._p.some((x) => x[0] === String(k)); };
+    g.URLSearchParams.prototype.delete = function(k) { this._p = this._p.filter((x) => x[0] !== String(k)); };
+    g.URLSearchParams.prototype.forEach = function(cb) { this._p.forEach(([k, v]) => cb(v, k, this)); };
+    g.URLSearchParams.prototype.toString = function() { return this._p.map(([k, v]) => encodeURIComponent(k) + '=' + encodeURIComponent(v)).join('&'); };
+  }
+  if (typeof g.URL === 'undefined') {
+    g.URL = function URL(input) {
+      const str = String(input || '');
+      const m = /^([a-zA-Z][a-zA-Z0-9+.-]*:)\/\/([^\/?#]*)([^?#]*)(\?[^#]*)?(#.*)?$/.exec(str);
+      this.href = str;
+      this.protocol = m ? m[1] : 'https:';
+      this.host = m ? m[2] : '';
+      const hp = this.host.split(':');
+      this.hostname = hp[0] || '';
+      this.port = hp[1] || '';
+      this.origin = this.protocol + '//' + this.host;
+      this.pathname = m && m[3] ? m[3] : '/';
+      this.search = m && m[4] ? m[4] : '';
+      this.hash = m && m[5] ? m[5] : '';
+      this.searchParams = new g.URLSearchParams(this.search);
+    };
+    g.URL.prototype.toString = function() {
+      const q = this.searchParams.toString();
+      return this.origin + this.pathname + (q ? '?' + q : '') + this.hash;
+    };
+  }
+  if (typeof g.process === 'undefined') g.process = { env: {}, versions: {}, platform: 'win32', nextTick: (fn) => Promise.resolve().then(fn) };
+  if (typeof g.TextEncoder === 'undefined') {
+    g.TextEncoder = function TextEncoder() {};
+    g.TextEncoder.prototype.encode = (s) => lxBufFrom(String(s || ''), 'utf8');
+  }
+  if (typeof g.TextDecoder === 'undefined') {
+    g.TextDecoder = function TextDecoder(enc) { this.encoding = enc || 'utf-8'; };
+    g.TextDecoder.prototype.decode = function(b) { return lxBufToString(b, this.encoding); };
+  }
+  if (typeof g.crypto === 'undefined') {
+    g.crypto = {
+      getRandomValues: (arr) => {
+        const rnd = fromBase64(lxCall('crypto.randomBytes', { size: arr.byteLength || arr.length || 16 }));
+        const u8 = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
+        u8.set(rnd.subarray(0, u8.length));
+        return arr;
+      },
+    };
+  }
+  if (typeof g.atob === 'undefined') g.atob = (s) => lxCall('b64.dec', { b64: String(s || ''), enc: 'latin1' });
+  if (typeof g.btoa === 'undefined') g.btoa = (s) => lxCall('b64.enc', { text: String(s || ''), enc: 'latin1' });
+  if (typeof g.setTimeout === 'undefined') {
+    let tid = 1, ran = 0; const live = new Set();
+    g.setTimeout = (fn, ms) => {
+      const id = tid++;
+      const delay = Number(ms) || 0;
+      if (delay >= 1000 || ran >= 64) return id;
+      live.add(id);
+      Promise.resolve().then(() => {
+        if (live.delete(id) && typeof fn === 'function') { ran++; fn(); }
+      });
+      return id;
+    };
+    g.clearTimeout = (id) => { live.delete(id); };
+  }
+  if (typeof g.setInterval === 'undefined') {
+    let iid = 10000;
+    g.setInterval = () => iid++;
+    g.clearInterval = () => {};
+  }
+  if (typeof g.console === 'undefined') {
+    const _noop = () => {};
+    g.console = { log: _noop, warn: _noop, error: _noop, info: _noop, debug: _noop, table: _noop, trace: _noop, group: _noop, groupEnd: _noop, groupCollapsed: _noop, time: _noop, timeEnd: _noop, count: _noop, dir: _noop, assert: _noop, clear: _noop };
+  }
+  if (typeof g.fetch === 'undefined') {
+    g.fetch = (url, init) => {
+      init = init || {};
+      const resp = lxCall('http', {
+        url: String(url || ''),
+        method: String(init.method || 'GET').toUpperCase(),
+        headers: init.headers || {},
+        body: init.body !== undefined ? init.body : null,
+        timeout: 15000,
+      });
+      if (resp && resp.error) return Promise.reject(new Error(resp.error));
+      const raw = resp ? (resp.body || '') : '';
+      return Promise.resolve({
+        ok: resp.statusCode >= 200 && resp.statusCode < 300,
+        status: resp.statusCode || 0,
+        headers: resp.headers || {},
+        text: () => Promise.resolve(raw),
+        json: () => Promise.resolve(JSON.parse(raw)),
+      });
+    };
+  }
+  const lx = {
+    EVENT_NAMES,
+    version: '2.0.0',
+    env: 'desktop',
+    currentScriptInfo: _scriptInfo,
+    on(eventName, handler) {
+      if (eventName === EVENT_NAMES.request && typeof handler === 'function') _requestHandler = handler;
+    },
+    send(eventName, data) {
+      if (eventName === EVENT_NAMES.inited) _initedData = data || {};
+      else if (eventName === EVENT_NAMES.updateAlert) _updateAlert = data || null;
+      return Promise.resolve();
+    },
+    request(url, options, callback) {
+      if (typeof options === 'function') { callback = options; options = {}; }
+      options = options || {};
+      if (_initedData && !_dispatching) {
+        if (typeof callback === 'function') callback(new Error('init background probe skipped'), null, null);
+        return () => {};
+      }
+      try {
+        const resp = lxCall('http', {
+          url: String(url || ''),
+          method: String(options.method || 'GET').toUpperCase(),
+          headers: options.headers || {},
+          body: options.body !== undefined ? options.body : null,
+          form: options.form !== undefined ? options.form : null,
+          formData: options.formData !== undefined ? options.formData : null,
+          timeout: typeof options.timeout === 'number' ? options.timeout : 15000,
+        });
+        if (resp && resp.error) {
+          if (typeof callback === 'function') callback(new Error(resp.error), null, null);
+        } else {
+          let body = resp ? resp.body : '';
+          const t = typeof body === 'string' ? body.trim() : '';
+          if (t && (t[0] === '{' || t[0] === '[')) { try { body = JSON.parse(t); } catch (_) {} }
+          const respObj = {
+            statusCode: resp ? resp.statusCode : 0,
+            statusMessage: resp ? (resp.statusMessage || '') : '',
+            headers: resp ? (resp.headers || {}) : {},
+            body: body,
+            raw: resp ? (resp.body || '') : '',
+          };
+          if (typeof callback === 'function') callback(null, respObj, body);
+        }
+      } catch (e) {
+        if (typeof callback === 'function') callback(e, null, null);
+      }
+      return () => {};
+    },
+    utils: {
+      buffer: {
+        from: (d, e) => lxBufFrom(d, e),
+        bufToString: (b, f) => lxBufToString(b, f),
+      },
+      crypto: {
+        md5: (s) => lxCall('crypto.md5', { text: String(s || '') }),
+        randomBytes: (n) => fromBase64(lxCall('crypto.randomBytes', { size: Number(n) || 16 })),
+        aesEncrypt: (buf, mode, key, iv) => fromBase64(lxCall('crypto.aes', {
+          op: 'encrypt', mode: String(mode || 'aes-128-ecb'), data: toBase64(buf),
+          key: toBase64(typeof key === 'string' ? lxBufFrom(key, 'utf8') : key),
+          iv: iv ? toBase64(typeof iv === 'string' ? lxBufFrom(iv, 'utf8') : iv) : '',
+        })),
+        aesDecrypt: (buf, mode, key, iv) => fromBase64(lxCall('crypto.aes', {
+          op: 'decrypt', mode: String(mode || 'aes-128-ecb'), data: toBase64(buf),
+          key: toBase64(typeof key === 'string' ? lxBufFrom(key, 'utf8') : key),
+          iv: iv ? toBase64(typeof iv === 'string' ? lxBufFrom(iv, 'utf8') : iv) : '',
+        })),
+        rsaEncrypt: (buf, key) => fromBase64(lxCall('crypto.rsa', { data: toBase64(buf), key: String(key || '') })),
+      },
+      zlib: {
+        inflate: (buf) => Promise.resolve(fromBase64(lxCall('zlib.inflate', { data: toBase64(buf) }))),
+        deflate: (buf) => Promise.resolve(fromBase64(lxCall('zlib.deflate', { data: toBase64(buf) }))),
+        inflateSync: (buf) => fromBase64(lxCall('zlib.inflate', { data: toBase64(buf) })),
+        deflateSync: (buf) => fromBase64(lxCall('zlib.deflate', { data: toBase64(buf) })),
+      },
+    },
+  };
+  g.lx = lx;
+  g.globalThis = g;
+  g.__lxGetInited = () => ({ inited: _initedData, hasHandler: typeof _requestHandler === 'function', updateAlert: _updateAlert });
+  g.__lxDispatch = async (payload) => {
+    if (typeof _requestHandler !== 'function') throw new Error('LX 脚本未注册 request 处理器');
+    _dispatching = true;
+    try { return await _requestHandler(payload); } finally { _dispatching = false; }
+  };
+})(globalThis);
+"##;
+
+/// 执行 LX Music（`globalThis.lx`）自定义 JS 音频源，返回 (播放地址, 附加请求头)。
+/// 宿主能力（b64 / crypto / zlib / http）与 Android 版一致，脚本里的 lx.utils.* / Buffer / fetch 可直接使用。
 pub async fn invoke_lx_source(
     script: String,
     source: String,
     song_info: Value,
     quality: String,
-) -> Result<String, String> {
+) -> Result<(String, HashMap<String, String>), String> {
     let rt_handle = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || {
         let client = crate::net_proxy::apply_proxy_policy(
@@ -878,126 +1390,155 @@ pub async fn invoke_lx_source(
         .build()
         .map_err(|e| e.to_string())?;
         let runtime = Runtime::new().map_err(|e| e.to_string())?;
-        runtime.set_memory_limit(48 * 1024 * 1024);
+        runtime.set_memory_limit(64 * 1024 * 1024);
         let ctx = Context::full(&runtime).map_err(|e| e.to_string())?;
 
         ctx.with(|ctx| -> Result<(), String> {
             let client_c = client.clone();
             let rt_c = rt_handle.clone();
-            let req_fn = Function::new(ctx.clone(), move |url: String, opts_json: String| -> String {
-                let opts: Value = serde_json::from_str(&opts_json).unwrap_or(json!({}));
-                let Ok(parsed) = Url::parse(&url) else {
-                    return json!({ "error": "invalid url" }).to_string();
-                };
-                if is_blocked_private_host(parsed.host_str().unwrap_or("")) {
-                    return json!({ "error": "blocked private host" }).to_string();
-                }
-                let method = opts
-                    .get("method")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("GET")
-                    .to_ascii_uppercase();
-                let m = reqwest::Method::from_bytes(method.as_bytes()).unwrap_or(reqwest::Method::GET);
-                let mut b = client_c.request(m, parsed);
-                if let Some(hdrs) = opts.get("headers").and_then(|v| v.as_object()) {
-                    for (k, v) in hdrs {
-                        b = b.header(k.as_str(), v.as_str().unwrap_or(&v.to_string()));
-                    }
-                }
-                if let Some(body) = opts.get("body") {
-                    if let Some(s) = body.as_str() {
-                        b = b.body(s.to_string());
-                    } else if !body.is_null() {
-                        b = b.json(body);
-                    }
-                }
-                rt_c.block_on(async move {
-                    match b.send().await {
-                        Ok(resp) => {
-                            let status = resp.status().as_u16();
-                            let bytes = resp.bytes().await.unwrap_or_default();
-                            let text = String::from_utf8_lossy(&bytes).into_owned();
-                            let body_v: Value = serde_json::from_str(&text).unwrap_or(json!(text));
-                            json!({ "statusCode": status, "body": body_v, "raw": text }).to_string()
-                        }
-                        Err(e) => json!({ "error": e.to_string() }).to_string(),
-                    }
-                })
+            let host_fn = Function::new(ctx.clone(), move |name: String, args_json: String| -> String {
+                lx_host_call(&name, &args_json, &client_c, &rt_c)
             })
             .map_err(|e| e.to_string())?;
+            ctx.globals()
+                .set("__lxHost", host_fn)
+                .map_err(|e| e.to_string())?;
 
-            ctx.globals().set("__lx_req", req_fn).map_err(|e| e.to_string())?;
-            let shim = r#"
-                const __handlers = {};
-                globalThis.lx = {
-                  EVENT_NAMES: { request: 'request', inited: 'inited', updateAlert: 'updateAlert' },
-                  on(ev, fn) { __handlers[ev] = fn; },
-                  send() {},
-                  request(url, opts, cb) {
-                    const res = JSON.parse(__lx_req(String(url), JSON.stringify(opts || {})));
-                    if (res.error) cb(new Error(res.error), null, null);
-                    else cb(null, { statusCode: res.statusCode, body: res.body }, res.body);
-                  },
-                  utils: {
-                    buffer: {
-                      from: (s) => ({ toString: () => String(s || '') })
-                    }
-                  },
-                  currentScriptInfo: { name: 'LX', description: '', version: '1.0.0', author: '' }
-                };
-                globalThis.__lx_handlers = __handlers;
-            "#;
-            let full = format!("{}\n{}", shim, script);
-            let _: rquickjs::Value = ctx.eval(full.as_str()).map_err(|e| e.to_string())?;
+            let info = json!({
+                "name": "LX",
+                "description": "",
+                "version": "1.0.0",
+                "author": "",
+                "homepage": "",
+                "rawScript": script
+            })
+            .to_string();
+            let info_lit = serde_json::to_string(&info).map_err(|e| e.to_string())?;
+            let prelude = LX_PRELUDE.replace("__LX_INFO_JSON__", &info_lit);
+            let full = format!("{}\n{}", prelude, script);
+            let _: rquickjs::Value = ctx
+                .eval(full.as_str())
+                .map_err(|e| format!("LX 脚本加载失败：{}", e))?;
+
+            // 读取脚本声明的音源/音质，挑一个实际支持的平台与音质
+            let inited_raw: String = ctx
+                .eval("JSON.stringify(globalThis.__lxGetInited ? globalThis.__lxGetInited() : null)")
+                .unwrap_or_else(|_| "null".to_string());
+            let inited_v: Value = serde_json::from_str(&inited_raw).unwrap_or(Value::Null);
+            let sources_obj = inited_v
+                .get("inited")
+                .and_then(|v| v.get("sources"))
+                .and_then(|v| v.as_object())
+                .cloned()
+                .unwrap_or_default();
+            let chosen_src = if sources_obj.is_empty() || sources_obj.contains_key(&source) {
+                source.clone()
+            } else {
+                sources_obj
+                    .keys()
+                    .next()
+                    .cloned()
+                    .unwrap_or_else(|| source.clone())
+            };
+            let declared_q: Vec<String> = sources_obj
+                .get(&chosen_src)
+                .and_then(|v| v.get("qualitys"))
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let chosen_q = if declared_q.is_empty() || declared_q.iter().any(|q| q == &quality) {
+                quality.clone()
+            } else {
+                ["flac", "320k", "128k", "flac24bit", "hires", "192k"]
+                    .iter()
+                    .find(|c| declared_q.iter().any(|q| q == *c))
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| declared_q[0].clone())
+            };
+
             let driver = format!(
                 r#"
-                globalThis.__lx_url = null;
-                globalThis.__lx_err = null;
-                (async function() {{
-                  try {{
-                    const fn = globalThis.__lx_handlers['request'];
-                    if (typeof fn !== 'function') throw new Error('LX 脚本未注册 request 处理器');
-                    const r = await fn({{
-                      source: {src},
-                      action: 'musicUrl',
-                      info: {{ type: {q}, musicInfo: {info} }}
-                    }});
-                    globalThis.__lx_url = typeof r === 'string' ? r : (r && r.url ? String(r.url) : '');
-                  }} catch (e) {{
-                    globalThis.__lx_err = String(e && e.message ? e.message : e);
-                  }}
-                }})();
+                globalThis.__lxState = 'pending';
+                globalThis.__lxOut = '';
+                globalThis.__lxErr = '';
+                try {{
+                  globalThis.__lxDispatch({{
+                    source: {src},
+                    action: 'musicUrl',
+                    info: {{ type: {q}, musicInfo: {info} }}
+                  }}).then(function(v) {{
+                    globalThis.__lxState = 'ok';
+                    globalThis.__lxOut = JSON.stringify(v === undefined ? null : v);
+                  }}, function(e) {{
+                    globalThis.__lxState = 'err';
+                    globalThis.__lxErr = String(e && e.message ? e.message : (e && e.stack ? e.stack : e));
+                  }});
+                }} catch (e) {{
+                  globalThis.__lxState = 'err';
+                  globalThis.__lxErr = String(e && e.message ? e.message : (e && e.stack ? e.stack : e));
+                  globalThis.__lxOut = '';
+                }}
                 "#,
-                src = serde_json::to_string(&source).unwrap(),
-                q = serde_json::to_string(&quality).unwrap(),
+                src = serde_json::to_string(&chosen_src).unwrap(),
+                q = serde_json::to_string(&chosen_q).unwrap(),
                 info = serde_json::to_string(&song_info).unwrap()
             );
             let _: rquickjs::Value = ctx.eval(driver.as_str()).map_err(|e| e.to_string())?;
             Ok(())
         })?;
 
-        while runtime.is_job_pending() {
+        let mut guard = 0usize;
+        while runtime.is_job_pending() && guard < 5000 {
             let _ = runtime.execute_pending_job();
+            guard += 1;
         }
 
-        ctx.with(|ctx| -> Result<String, String> {
-            let err_val: rquickjs::Value = ctx
-                .globals()
-                .get("__lx_err")
-                .unwrap_or(rquickjs::Value::new_null(ctx.clone()));
-            if let Some(es) = err_val.as_string().and_then(|s| s.to_string().ok()) {
-                return Err(es);
+        ctx.with(|ctx| -> Result<(String, HashMap<String, String>), String> {
+            let get_str = |name: &str| -> String {
+                let v: rquickjs::Value = ctx
+                    .globals()
+                    .get(name)
+                    .unwrap_or(rquickjs::Value::new_null(ctx.clone()));
+                v.as_string().and_then(|s| s.to_string().ok()).unwrap_or_default()
+            };
+            let err_s = get_str("__lxErr");
+            if !err_s.is_empty() {
+                return Err(err_s);
             }
-            let url_val: rquickjs::Value = ctx
-                .globals()
-                .get("__lx_url")
-                .unwrap_or(rquickjs::Value::new_null(ctx.clone()));
-            let u = url_val
-                .as_string()
-                .and_then(|s| s.to_string().ok())
-                .unwrap_or_default();
-            if u.starts_with("http://") || u.starts_with("https://") {
-                Ok(u)
+            let out_s = get_str("__lxOut");
+            let out_v: Value = serde_json::from_str(&out_s).unwrap_or(Value::Null);
+            let (url, headers) = match &out_v {
+                Value::String(s) => (s.trim().to_string(), HashMap::new()),
+                Value::Object(o) => {
+                    let u = o
+                        .get("url")
+                        .or_else(|| o.get("musicUrl"))
+                        .or_else(|| o.get("data"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let mut h: HashMap<String, String> = HashMap::new();
+                    if let Some(hv) = o.get("headers").and_then(|v| v.as_object()) {
+                        for (k, v) in hv {
+                            h.insert(
+                                k.clone(),
+                                v.as_str()
+                                    .map(|s| s.to_string())
+                                    .unwrap_or_else(|| v.to_string()),
+                            );
+                        }
+                    }
+                    (u, h)
+                }
+                _ => (String::new(), HashMap::new()),
+            };
+            if url.starts_with("http://") || url.starts_with("https://") {
+                Ok((url, headers))
             } else {
                 Err("LX 未返回有效链接".to_string())
             }
