@@ -24,7 +24,6 @@ class SourceManageModal extends StatefulWidget {
 }
 
 class _SourceManageModalState extends State<SourceManageModal> {
-  static const List<String> _bucketOrder = ['shortdrama', 'video', 'comic', 'other'];
   static const List<String> _bucketOrder = ['shortdrama', 'video', 'cms', 'comic', 'other'];
 
   final _searchCtrl = TextEditingController();
@@ -76,7 +75,6 @@ class _SourceManageModalState extends State<SourceManageModal> {
     super.dispose();
   }
 
-  String _bucketKeyFor((String, String, String) s) {
   String _bucketKeyFor((String, String, String) s, Set<String> cmsKeys) {
     if (cmsKeys.contains(s.$1)) return 'cms';
     return switch (s.$3) {
@@ -97,7 +95,6 @@ class _SourceManageModalState extends State<SourceManageModal> {
         _ => ('其他片源', Icons.extension_rounded, c.secondary),
       };
 
-  String _typeTag((String, String, String) s) {
   String _typeTag((String, String, String) s, Set<String> cmsKeys) {
     if (cmsKeys.contains(s.$1)) return '采集站';
     return switch (s.$3) {
@@ -128,7 +125,6 @@ class _SourceManageModalState extends State<SourceManageModal> {
     final hiddenSet = ctrl.settings.hiddenHomeSources.toSet();
     final visible = all.where((s) => !hiddenSet.contains(s.$1)).toList();
     final hidden = all.where((s) => hiddenSet.contains(s.$1)).toList();
-    final bucketCount = all.map(_bucketKeyFor).toSet().length;
     final bucketCount = all.map((s) => _bucketKeyFor(s, cmsKeys)).toSet().length;
     final q = _query.trim().toLowerCase();
 
@@ -137,7 +133,6 @@ class _SourceManageModalState extends State<SourceManageModal> {
       if (_filter == 'visible' && isHidden) return false;
       if (_filter == 'hidden' && !isHidden) return false;
       if (q.isEmpty) return true;
-      final bkLabel = _bucketMeta(c, _bucketKeyFor(s)).$1;
       final bkLabel = _bucketMeta(c, _bucketKeyFor(s, cmsKeys)).$1;
       return '${s.$2} ${s.$1} $bkLabel'.toLowerCase().contains(q);
     }
@@ -145,7 +140,6 @@ class _SourceManageModalState extends State<SourceManageModal> {
     final filteredAll = all.where(matches).toList();
     final filteredVisible = visible.where((s) {
       if (q.isEmpty) return true;
-      final bkLabel = _bucketMeta(c, _bucketKeyFor(s)).$1;
       final bkLabel = _bucketMeta(c, _bucketKeyFor(s, cmsKeys)).$1;
       return '${s.$2} ${s.$1} $bkLabel'.toLowerCase().contains(q);
     }).toList();
@@ -354,10 +348,8 @@ class _SourceManageModalState extends State<SourceManageModal> {
                       child: KeyedSubtree(
                         key: ValueKey('src_mode_$_mode'),
                         child: _mode == 0
-                            ? _buildChannelWorkbench(c, ctrl, all, visible, hidden, filteredAll, hiddenSet)
                             ? _buildChannelWorkbench(c, ctrl, all, visible, hidden, filteredAll, hiddenSet, cmsKeys)
                             : (_mode == 1
-                                ? _buildOrderMode(c, ctrl, visible, filteredVisible, hidden, q.isEmpty)
                                 ? _buildOrderMode(c, ctrl, visible, filteredVisible, hidden, cmsKeys, q.isEmpty)
                                 : _buildFolderEditorMode(c, ctrl, all)),
                       ),
@@ -475,7 +467,6 @@ class _SourceManageModalState extends State<SourceManageModal> {
             Expanded(
               child: YMTextField(
                 controller: _folderNameCtrl,
-                placeholder: '文件夹名称（如：短剧、影视、漫画）…',
                 placeholder: '文件夹名称（如：短剧、影视、采集站）…',
                 leadingIcon: Icons.folder_rounded,
               ),
@@ -629,7 +620,6 @@ class _SourceManageModalState extends State<SourceManageModal> {
   ) {
     final grouped = <String, List<(String, String, String)>>{};
     for (final s in filtered) {
-      grouped.putIfAbsent(_bucketKeyFor(s), () => []).add(s);
       grouped.putIfAbsent(_bucketKeyFor(s, cmsKeys), () => []).add(s);
     }
     final activeBuckets = _bucketOrder.where((k) => (grouped[k]?.isNotEmpty ?? false)).toList();
@@ -1139,7 +1129,6 @@ class _SourceManageModalState extends State<SourceManageModal> {
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                   decoration: BoxDecoration(color: c.elevated.withValues(alpha: 0.7), borderRadius: BorderRadius.circular(6)),
-                  child: Text(_typeTag(source), style: TextStyle(color: c.secondary, fontSize: 11)),
                   child: Text(_typeTag(source, cmsKeys), style: TextStyle(color: c.secondary, fontSize: 11)),
                 ),
               ],

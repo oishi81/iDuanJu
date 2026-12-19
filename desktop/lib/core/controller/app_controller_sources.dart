@@ -360,8 +360,6 @@ extension AppControllerSourcesExt on AppController {
 
   Future<void> autoGroupHomeFolders() async {
     final all = allVideoSources;
-    final shorts = all.where((s) => s.$3 == 'shortdrama').map((s) => s.$1).toList();
-    final vods = all.where((s) => s.$3 == 'video').map((s) => s.$1).toList();
     final cmsKeys = maccmsSites.map((e) => e.key).toSet();
     final shorts = all.where((s) => !cmsKeys.contains(s.$1) && s.$3 == 'shortdrama').map((s) => s.$1).toList();
     final vods = all.where((s) => !cmsKeys.contains(s.$1) && s.$3 == 'video').map((s) => s.$1).toList();
@@ -399,7 +397,6 @@ extension AppControllerSourcesExt on AppController {
   }
 
   Future<void> disableSourceById(String id) async {
-    if (plugins.any((p) => p.id == id)) {
     if (maccmsSites.any((s) => s.key == id)) {
       await toggleMacCmsSite(id, false);
       showToast('已停用采集站');
@@ -412,7 +409,6 @@ extension AppControllerSourcesExt on AppController {
   Future<void> disableFolderSourcesBatch(String folderId) async {
     final folder = settings.homeFolders.where((f) => f.id == folderId).firstOrNull;
     if (folder == null || folder.sourceKeys.isEmpty) return;
-    for (final pid in folder.sourceKeys) {
     final cmsSet = maccmsSites.map((s) => s.key).toSet();
     final pIds = <String>[];
     for (final k in folder.sourceKeys) {
@@ -486,7 +482,6 @@ extension AppControllerSourcesExt on AppController {
     final cmsSet = maccmsSites.map((s) => s.key).toSet();
     final pIds = <String>[];
     for (final id in deadIds) {
-      if (plugins.any((p) => p.id == id)) {
       if (cmsSet.contains(id)) {
         await toggleMacCmsSite(id, false);
       } else if (plugins.any((p) => p.id == id)) {

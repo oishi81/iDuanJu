@@ -8,11 +8,9 @@ import '../theme/doodle_kit.dart';
 import '../theme/idj_theme.dart';
 import 'desktop_chrome.dart';
 
-/// Unified Modal for adding Plugins, Subscriptions, and Local Bundles/Backups.
 /// Unified Modal for adding Plugins, Subscriptions, Local Bundles/Backups, or MacCMS Sites.
 class AddPluginOrCmsDialog extends StatefulWidget {
   final AppController ctrl;
-  final int initialTab; // 0: 在线链接/订阅, 1: 粘贴插件/JSON
   final int initialTab; // 0: 在线链接/订阅, 1: 粘贴插件/JSON, 2: MacCMS 采集站
 
   const AddPluginOrCmsDialog({
@@ -36,7 +34,6 @@ class _AddPluginOrCmsDialogState extends State<AddPluginOrCmsDialog> {
   @override
   void initState() {
     super.initState();
-    _tab = widget.initialTab.clamp(0, 1);
     _tab = widget.initialTab.clamp(0, 2);
   }
 
@@ -62,7 +59,6 @@ class _AddPluginOrCmsDialogState extends State<AddPluginOrCmsDialog> {
   Future<void> _pickFile() async {
     final res = await FilePicker.platform.pickFiles(
       type: Platform.isMacOS ? FileType.any : FileType.custom,
-      allowedExtensions: Platform.isMacOS ? null : ['idjplugin', 'idjbackup', 'json', 'js'],
       allowedExtensions: Platform.isMacOS ? null : ['idjplugin', 'idjbackup', 'json', 'js', 'm3u', 'm3u8'],
     );
     final path = res?.files.single.path;
@@ -74,7 +70,6 @@ class _AddPluginOrCmsDialogState extends State<AddPluginOrCmsDialog> {
   Future<void> _importPasted() async {
     final text = _pasteCtrl.text.trim();
     if (text.isEmpty) {
-      widget.ctrl.showToast('请先粘贴插件 JSON 内容');
       widget.ctrl.showToast('请先粘贴插件 JSON / M3U / TVBox 内容');
       return;
     }
@@ -122,10 +117,8 @@ class _AddPluginOrCmsDialogState extends State<AddPluginOrCmsDialog> {
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('添加插件与订阅',
                       Text('添加插件 / 订阅 / 采集站',
                           style: TextStyle(color: c.text, fontSize: 17, fontWeight: FontWeight.w800)),
-                      Text('支持 .idjplugin、订阅源与跨端 .idjbackup 备份',
                       Text('支持 .idjplugin、订阅源、跨端 .idjbackup 备份与 MacCMS 采集接口',
                           style: TextStyle(color: c.secondary, fontSize: 11.5)),
                     ],
@@ -140,7 +133,6 @@ class _AddPluginOrCmsDialogState extends State<AddPluginOrCmsDialog> {
               ),
               const SizedBox(height: 16),
               YMSegmentedTabs(
-                labels: const ['在线链接 / 订阅', '粘贴内容 / 文件'],
                 labels: const ['在线链接 / 订阅', '粘贴内容 / 文件', 'MacCMS 采集站'],
                 selectedIndex: _tab,
                 onChanged: (i) => setState(() => _tab = i),
@@ -155,7 +147,6 @@ class _AddPluginOrCmsDialogState extends State<AddPluginOrCmsDialog> {
                       children: [
                         Text('插件或订阅地址', style: TextStyle(color: c.text, fontSize: 13.5, fontWeight: FontWeight.w700)),
                         const SizedBox(height: 6),
-                        Text('支持 subscription.json、.idjplugin 与 MusicFree plugins.json',
                         Text('支持 subscription.json、.idjplugin、MusicFree plugins.json 或 .m3u 直播链接',
                             style: TextStyle(color: c.secondary, fontSize: 12)),
                         const SizedBox(height: 12),
@@ -190,12 +181,10 @@ class _AddPluginOrCmsDialogState extends State<AddPluginOrCmsDialog> {
                         ),
                       ],
                     ),
-                  _ => Column(
                   1 => Column(
                       key: const ValueKey('p_paste'),
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text('直接粘贴插件包 JSON',
                         Text('直接粘贴插件包 JSON、TVBox 配置或 M3U 列表',
                             style: TextStyle(color: c.text, fontSize: 13.5, fontWeight: FontWeight.w700)),
                         const SizedBox(height: 10),
@@ -214,7 +203,6 @@ class _AddPluginOrCmsDialogState extends State<AddPluginOrCmsDialog> {
                             style: IdjFonts.monoStyle(color: c.text, fontSize: 12, height: 1.4),
                             decoration: InputDecoration(
                               border: InputBorder.none,
-                              hintText: '粘贴 .idjplugin 全文 JSON…',
                               hintText: '粘贴 .idjplugin 全文 / TVBox JSON / #EXTM3U 直播源…',
                               hintStyle: TextStyle(color: c.tertiary, fontSize: 12.5),
                             ),

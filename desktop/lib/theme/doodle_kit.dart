@@ -322,7 +322,6 @@ class _YMTextFieldState extends State<YMTextField> {
 }
 
 /// Double-pass crayon stroke navigation glyphs (1:1 with `YMTabGlyph` in YimengDesignKit.swift).
-enum YMTabGlyph { home, discover, player, comic, novel, music, telegram, plugins, profile, search }
 enum YMTabGlyph { home, discover, player, tvbox, comic, novel, music, telegram, plugins, profile, search }
 
 class YMTabIcon extends StatelessWidget {

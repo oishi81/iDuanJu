@@ -5,7 +5,6 @@
 use super::doc::SyncDoc;
 use super::view::project_portable;
 use crate::library::LibraryStore;
-use crate::models::{AppSettings, HomeFolderConfig, InstalledPlugin};
 use crate::models::{AppSettings, HomeFolderConfig, InstalledPlugin, MacCmsSite};
 use crate::plugin_runtime::load_plugin_cookies;
 use crate::telegram::models::TgChannel;

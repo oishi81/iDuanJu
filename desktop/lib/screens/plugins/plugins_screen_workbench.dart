@@ -83,7 +83,6 @@ extension _PluginsScreenWorkbenchExt on _PluginsScreenState {
   }
 
   Widget _buildPluginsAndSubscriptions(IdjColors c, AppController ctrl) {
-    final activeMode = _pluginMode == 1 ? 1 : 0;
     final showCmsTab = ctrl.settings.enableMaccms || ctrl.maccmsSites.isNotEmpty;
     final activeMode = (!showCmsTab && _pluginMode == 2) ? 0 : _pluginMode;
 

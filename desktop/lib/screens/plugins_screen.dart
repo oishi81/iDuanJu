@@ -55,7 +55,6 @@ class _PluginsScreenState extends State<PluginsScreen> {
   }
 
   // Scheme B: Channel-Folded Plugin Workbench state
-  int _pluginMode = 0; // 0: 频道工作台, 1: 订阅源
   int _pluginMode = 0; // 0: 频道工作台, 1: 订阅源, 2: 采集站
   String _pluginSearch = '';
   String _pluginFilter = 'all'; // all | enabled | disabled | broken | login | adult
@@ -105,7 +104,6 @@ class _PluginsScreenState extends State<PluginsScreen> {
   Future<void> _pickPluginFile() async {
     final res = await FilePicker.platform.pickFiles(
       type: Platform.isMacOS ? FileType.any : FileType.custom,
-      allowedExtensions: Platform.isMacOS ? null : ['idjplugin', 'idjbackup', 'json', 'js'],
       allowedExtensions: Platform.isMacOS ? null : ['idjplugin', 'idjbackup', 'json', 'js', 'm3u', 'm3u8'],
     );
     final path = res?.files.single.path;

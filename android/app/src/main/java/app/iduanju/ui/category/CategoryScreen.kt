@@ -146,6 +146,7 @@ fun CategoryScreen(onOpenDetail: (String) -> Unit, onSearch: (() -> Unit)? = nul
     }
     val activeRankCat = visibleRankSubs.firstOrNull { it.id == selectedCatId } ?: visibleRankSubs.firstOrNull()
     fun shortLabel(cat: app.iduanju.core.hongguo.VideoCategory): String =
+        if (rankGroups.isNotEmpty() && '·' in cat.name) cat.name.substringAfter('·') else cat.name
     fun shortLabel(cat: app.iduanju.core.cms.CMSCategory): String =
         if (rankGroups.isNotEmpty() && '·' in cat.name) cat.name.substringAfter('·') else cat.name
 

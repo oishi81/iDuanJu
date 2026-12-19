@@ -128,7 +128,6 @@ extension AppControllerPluginsExt on AppController {
     bool ok = false;
     await _runImportTask('正在连接并解析订阅地址…', () async {
       try {
-        if (url.toLowerCase().endsWith('.js') ||
         if (url.toLowerCase().endsWith('.m3u') ||
             url.toLowerCase().endsWith('.m3u8')) {
           importingStatusText = '正在拉取 M3U 直播列表…';
@@ -520,14 +519,6 @@ extension AppControllerPluginsExt on AppController {
           showToast('已导入本地 M3U 直播源');
         } else if (lower.endsWith('.json') || lower.endsWith('.txt')) {
           final content = await File(filePath).readAsString();
-          await core!.invoke('plugin.install_text', {
-            'text': content,
-            'originUrl': filePath,
-          });
-          invalidateDiscoverCaches();
-          await refreshSnapshot();
-          if (activeSourceId == null && videoSources.isNotEmpty) {
-            await selectHomeSource(videoSources.first.$1);
           if (_looksLikeTvboxOrLive(content)) {
             await core!.invoke('tvbox.import_json', {
               'content': content,
@@ -547,7 +538,6 @@ extension AppControllerPluginsExt on AppController {
             }
             showToast('已安装插件 JSON');
           }
-          showToast('已安装插件 JSON');
         } else {
           showToast('不支持的文件类型：$fileName');
         }
@@ -620,11 +610,6 @@ extension AppControllerPluginsExt on AppController {
     await _runImportTask('正在解析并安装粘贴内容…', () async {
       try {
         final trimmed = text.trim();
-        await core!.invoke('plugin.install_text', {
-          'text': trimmed,
-          'originUrl': 'paste',
-        });
-        showToast('已安装插件');
         if (trimmed.contains('#EXTM3U') || trimmed.contains('#genre#')) {
           await core!.invoke('tvbox.import_m3u', {
             'content': trimmed,

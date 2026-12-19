@@ -405,7 +405,6 @@ fn write_tombstones(portable: &mut Map<String, Value>, tombstones: &Tombstones) 
     }
 }
 
-/// 记录云端原本携带移动端前缀的源 key，写回时还原前缀，避免破坏移动端的 `plugin:` 区分。
 /// 记录云端原本携带移动端前缀的源 key，写回时还原前缀，避免破坏移动端的 `site:cms:` / `plugin:` 区分。
 struct PrefixMap {
     home: HashMap<String, String>,
@@ -414,7 +413,6 @@ struct PrefixMap {
 }
 
 impl PrefixMap {
-    fn from_remote(portable: &Map<String, Value>, _fragment: &Value) -> Self {
     fn from_remote(portable: &Map<String, Value>, fragment: &Value) -> Self {
         let mut home = HashMap::new();
         let mut search = HashMap::new();
@@ -451,7 +449,6 @@ impl PrefixMap {
                 }
             }
         }
-        Self { home, search }
         let mut cms_keys = HashSet::new();
         for src in [items_in(portable, &CMS_SITES), items_at(fragment, &CMS_SITES)] {
             if let Some(arr) = src {

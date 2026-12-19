@@ -25,7 +25,6 @@ part 'controller/app_controller_comic_music.dart';
 part 'controller/app_controller_plugins.dart';
 part 'controller/app_controller_telegram.dart';
 
-enum NavTab { home, discover, player, comic, novel, music, telegram, plugins }
 enum NavTab { home, discover, player, tvbox, comic, novel, music, telegram, plugins }
 
 class NextDramaRecommendation {
@@ -1150,7 +1149,6 @@ class AppController extends ChangeNotifier {
       await _configureMpvProperties(useHardware: settings.hardwareDecode);
       await _applyMusicEqPreset(settings.musicEqPreset);
       if (!settings.onboardingCompleted) {
-        if (plugins.isNotEmpty || musicPlugins.isNotEmpty) {
         if (plugins.isNotEmpty || maccmsSites.isNotEmpty || musicPlugins.isNotEmpty) {
           // Existing users who already configured sources skip first-launch guide silently
           unawaited(updateSettings(settings.copyWith(onboardingCompleted: true)));
