@@ -1,0 +1,5 @@
+[1m[91merror[0m[1m: duplicate key[0m
+ [1m[94m--> [0mCargo.toml:7:1
+  [1m[94m|[0m
+[1m[94m7[0m [1m[94m|[0m description = "iDuanJu Desktop Rust Core: idj1/MusicFree/LX QuickJS sandbox, local media decryption proxy, MacCMS/M3U/TVBox, and cros[1m[94m...[0m
+  [1m[94m|[0m [1m[91m^^^^^^^^^^^[0m
