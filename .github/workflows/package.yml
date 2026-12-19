@@ -78,6 +78,9 @@ jobs:
           if [ -n "$KEYSTORE" ]; then
             printf '%s' "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/iduanju.jks"
             echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/iduanju.jks" >> "$GITHUB_ENV"
+          else
+            # 缺少分发密钥时会回退成 Gradle 生成的 debug 签名（每次 CI 随机），装到手机上必须卸载重装
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret is missing - this APK is debug-signed and will NOT update over an installed build."
           fi
       - name: Build release APK
         env:

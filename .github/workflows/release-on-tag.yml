@@ -91,10 +91,13 @@ jobs:
           KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE" ]; then
-            printf '%s' "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/iduanju.jks"
-            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/iduanju.jks" >> "$GITHUB_ENV"
+          if [ -z "$KEYSTORE" ] || [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "ERROR: ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD secrets are missing." >&2
+            echo "A release must be signed with the stable distribution key, otherwise every build gets a random debug signer and users have to uninstall before updating." >&2
+            exit 1
           fi
+          printf '%s' "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/iduanju.jks"
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/iduanju.jks" >> "$GITHUB_ENV"
       - name: Build release APK
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -365,16 +368,13 @@ jobs:
           name: android-apk
           path: dist/android
       - name: Verify APK signature and manifest
-        env:
-          HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
         shell: bash
         run: |
           set -euo pipefail
           TOOLS=$(find "${ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
           "$TOOLS/apksigner" verify --verbose --print-certs dist/android/app-release.apk > apk-signature.txt
-          if [ "$HAS_KEYSTORE" = "true" ]; then
-            grep -qi 'a0750fb0907f21febe1ea3658ac595f4578d18cf9a8627ad59adfea37037c9c4' apk-signature.txt
-          fi
+          # 统一分发证书的 SHA-256（Android 直接覆盖安装依赖它保持不变）
+          grep -qi '636381437e4f689ddfede7ef5a531c538bd5057b4904747f35c955553c412f55' apk-signature.txt
           "$TOOLS/aapt" dump badging dist/android/app-release.apk > apk-manifest.txt
       - name: Verify packages, stage unified assets, and compute checksums
         shell: bash

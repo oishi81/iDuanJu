@@ -70,7 +70,8 @@ jobs:
           set -euo pipefail
           TOOLS=$(find "${ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
           "$TOOLS/apksigner" verify --verbose --print-certs dist/android/app-release.apk > apk-signature.txt
-          grep -qi 'a0750fb0907f21febe1ea3658ac595f4578d18cf9a8627ad59adfea37037c9c4' apk-signature.txt
+          # 统一分发证书的 SHA-256（Android 直接覆盖安装依赖它保持不变）
+          grep -qi '636381437e4f689ddfede7ef5a531c538bd5057b4904747f35c955553c412f55' apk-signature.txt
           "$TOOLS/aapt" dump badging dist/android/app-release.apk > apk-manifest.txt
       - name: Verify IPA and prepare checksums
         shell: bash
