@@ -44,7 +44,7 @@
 
 ## 下载
 
-请前往 [Releases 页面](https://github.com/my-name-is-alan/iDuanJu/releases) 下载对应平台的安装包（**在 Assets 中选择，不要下载 Source code**）：
+请前往 [Releases 页面](https://github.com/oishi81/iDuanJu/releases) 下载对应平台的安装包（**在 Assets 中选择，不要下载 Source code**）：
 
 - **iOS**：未签名 `.ipa`（最低 iOS 16，需巨魔 TrollStore 或自签工具侧载）。
 - **Android**：已签名 `.apk`（位于对应版本的 `*-android` Release，支持应用内检查更新与覆盖安装）。
