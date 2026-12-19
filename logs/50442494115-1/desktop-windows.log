@@ -1,0 +1,6 @@
+==> [1/4] Building Rust idj_core.dll (release)...
+error: duplicate key
+ --> Cargo.toml:7:1
+  |
+7 | description = "iDuanJu Desktop Rust Core: idj1/MusicFree/LX QuickJS sandbox, local media decryption proxy, MacCMS/M3U/TVBox, and cros...
+  | ^^^^^^^^^^^
