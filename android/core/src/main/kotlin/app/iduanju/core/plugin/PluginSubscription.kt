@@ -4,8 +4,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * iOS PluginSubscription: `{ "name", "plugins": [ { "id", "name", "manifest", "type", "adult", "version", "description" } ] }`.
- * Manifest URLs resolve against the subscription URL. Nothing is auto-installed.
  * iOS PluginSubscription: `{ "name", "plugins": [ { "id", "name", "manifest", "type", "adult", "version", "description" } ],
  * "cms": [ { "name", "api", "adult" } ] }`. Manifest URLs resolve against the subscription URL. Nothing is auto-installed.
  */
@@ -28,7 +26,6 @@ data class PluginSubscription(
         private fun JSONObject.optStr(k: String): String? = if (has(k) && !isNull(k)) optString(k).ifEmpty { null } else null
         private fun JSONObject.optBool(k: String): Boolean? = if (has(k) && !isNull(k)) opt(k) as? Boolean else null
 
-        fun isSubscription(o: JSONObject) = o.has("plugins")
         fun isSubscription(o: JSONObject) = o.has("plugins") || o.has("cms")
 
         /** Parses a fetched list (throws on non-object JSON). */
@@ -37,8 +34,6 @@ data class PluginSubscription(
             // Never replace a valid cached list with a foreign format parsed as empty success.
             if (o.has("sites") || o.has("spider") || o.has("lives"))
                 throw PluginException("E_INSTALL", "这是 TVBox 配置，不是 idj1 订阅；不支持直接运行 JAR / CatVod / Python 源")
-            if (o.optJSONArray("plugins") == null)
-                throw PluginException("E_INSTALL", "不是 idj1 订阅（需要 plugins 数组）；阅读 RSS 规则不能直接导入")
             if (o.optJSONArray("plugins") == null && o.optJSONArray("cms") == null)
                 throw PluginException("E_INSTALL", "不是 idj1 订阅（需要 plugins 或 cms 数组）；阅读 RSS 规则不能直接导入")
             for (key in listOf("plugins", "cms")) if (o.has(key) && o.optJSONArray(key) == null)
@@ -52,7 +47,6 @@ data class PluginSubscription(
                 val abs = runCatching { base.resolve(m).toString() }.getOrNull() ?: return@mapNotNull null
                 Entry(id, e.optStr("name") ?: id, abs, e.optStr("type"), e.optBool("adult"), e.optStr("version"), e.optStr("description"))
             } }
-            return PluginSubscription(url, o.optStr("name") ?: host, entries, now, null)
             val cms = (o.optJSONArray("cms") ?: JSONArray()).let { a -> (0 until a.length()).mapNotNull { i ->
                 val e = a.optJSONObject(i) ?: return@mapNotNull null
                 val api = e.optStr("api") ?: return@mapNotNull null
@@ -63,7 +57,6 @@ data class PluginSubscription(
         }
 
         fun fromJSON(o: JSONObject): PluginSubscription {
-            val ps = o.optJSONArray("plugins") ?: JSONArray()
             val ps = o.optJSONArray("plugins") ?: JSONArray(); val cs = o.optJSONArray("cms") ?: JSONArray()
             return PluginSubscription(o.optString("url"), o.optString("name"),
                 (0 until ps.length()).map { ps.getJSONObject(it) }.map { Entry(it.optString("id"), it.optString("name"), it.optString("manifest"), it.optStr("type"), it.optBool("adult"), it.optStr("version"), it.optStr("description")) },
