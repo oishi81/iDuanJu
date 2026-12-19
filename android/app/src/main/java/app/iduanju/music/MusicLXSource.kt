@@ -296,16 +296,22 @@ object LXMusicRuntime {
     }
 
     fun qualityCandidates(quality: MusicAudioQuality, declared: List<String>): List<String> {
+        // 「实用优先」：很多洛雪脚本（如宇宙音源）拿不到 hires/flac24bit/master 档位，会逐个
+        // 超时（上游 404 或返回低码率被 validate 拒）；6 档串行尝试能超 20s 沙箱预算 → 整曲解析失败。
+        // 先把 flac / 320k / 128k 排前面，拿到可播链接就返回。
         val base = when (quality) {
-            MusicAudioQuality.HIRES -> listOf("hires", "flac24bit", "master", "flac", "320k", "128k")
-            MusicAudioQuality.LOSSLESS -> listOf("flac", "320k", "128k")
-            MusicAudioQuality.EXHIGH -> listOf("320k", "128k")
-            MusicAudioQuality.STANDARD -> listOf("128k")
+            MusicAudioQuality.HIRES ->
+                listOf("flac", "320k", "128k", "hires", "flac24bit", "master", "atmos", "192k")
+            MusicAudioQuality.LOSSLESS -> listOf("flac", "320k", "128k", "hires", "flac24bit")
+            MusicAudioQuality.EXHIGH -> listOf("320k", "128k", "flac")
+            MusicAudioQuality.STANDARD -> listOf("128k", "320k", "flac")
         }
         if (declared.isEmpty()) return base
         val set = declared.map { it.lowercase(Locale.ROOT) }.toSet()
         val filtered = base.filter { it in set }
-        return filtered.ifEmpty { declared.take(2) }
+        return filtered.ifEmpty {
+            declared.sortedBy { d -> base.indexOf(d.lowercase(Locale.ROOT)).let { if (it < 0) 99 else it } }.take(3)
+        }
     }
 
     fun qualityDisplayBadge(lxQuality: String, sourceName: String): String {
@@ -380,7 +386,9 @@ object LXMusicRuntime {
         for (q in tiers) {
             batch.put(JSONObject().put("quality", q).put("payload", JSONObject(buildPayload(lxKey, "musicUrl", track, q))))
         }
-        val res = runCatching { runJS(cfg.script, meta, "globalThis.__lxDispatchFirst($batch)", timeoutSec = 22) }.getOrNull()
+        // 预算 10s：首档 flac 通常 1~3s 就能拿到链接；档位试完由 JS 侧按 deadline 收尾，
+        // 剩余时间留给 API 侧 14s 的兜底。整段超时放到 26s（此前 22s 在 6 档串行时必被掐断）。
+        val res = runCatching { runJS(cfg.script, meta, "globalThis.__lxDispatchFirst($batch, 10000)", timeoutSec = 26) }.getOrNull()
         if (res is JSONObject) {
             val q = res.optString("quality")
             val rawResult = res.opt("result")
@@ -832,11 +840,17 @@ object LXMusicRuntime {
             _dispatching = true;
             try { return await _requestHandler(payload); } finally { _dispatching = false; }
           };
-          g.__lxDispatchFirst = async (items) => {
+          g.__lxDispatchFirst = async (items, budgetMs) => {
             if (typeof _requestHandler !== 'function') throw new Error('LX source missing request handler');
             _dispatching = true;
+            const deadline = Date.now() + (Number(budgetMs) || 18000);
+            let lastErr = '';
+            g.__lxLastErr = '';
             try {
-              for (const item of items || []) {
+              const list = items || [];
+              for (let i = 0; i < list.length; i++) {
+                const item = list[i];
+                if (i > 0 && Date.now() > deadline) { lastErr = lastErr || '所有音质档位超时'; break; }
                 try {
                   const res = await _requestHandler(item.payload);
                   const s = typeof res === 'string' ? res.trim()
@@ -844,8 +858,12 @@ object LXMusicRuntime {
                   if (s.startsWith('http://') || s.startsWith('https://')) {
                     return { quality: item.quality, result: res };
                   }
-                } catch (_) {}
+                  lastErr = '音质 ' + item.quality + ' 未返回可用地址';
+                } catch (e) {
+                  lastErr = String(e && e.message ? e.message : (e && e.stack ? e.stack : e));
+                }
               }
+              g.__lxLastErr = lastErr || '所有音质档位均失败';
               return null;
             } finally {
               _dispatching = false;

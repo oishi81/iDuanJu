@@ -1450,41 +1450,75 @@ pub async fn invoke_lx_source(
                         .collect()
                 })
                 .unwrap_or_default();
-            let chosen_q = if declared_q.is_empty() || declared_q.iter().any(|q| q == &quality) {
-                quality.clone()
-            } else {
-                ["flac", "320k", "128k", "flac24bit", "hires", "192k"]
-                    .iter()
-                    .find(|c| declared_q.iter().any(|q| q == *c))
-                    .map(|s| s.to_string())
-                    .unwrap_or_else(|| declared_q[0].clone())
+            // 档位排序要「实用优先」：很多洛雪脚本（如宇宙音源）对 hires/flac24bit/master 只会
+            // 逐个超时（上游 404 / 返回低码率被 validate 拒），把 flac/320k/128k 排前面才能在
+            // 预算内拿到可播链接。同一 JS 上下文里按顺序试，脚本自己的 URL 缓存/cooldown 也能复用。
+            let prefer: Vec<&str> = match quality.as_str() {
+                "hires" | "flac24bit" | "master" | "atmos" | "atmos_plus" => {
+                    vec!["flac", "320k", "128k", "hires", "flac24bit", "master", "atmos", "192k"]
+                }
+                "lossless" | "flac" => vec!["flac", "320k", "128k", "hires", "flac24bit"],
+                "high" | "exhigh" | "320k" => vec!["320k", "128k", "flac"],
+                _ => vec!["128k", "320k", "flac"],
             };
+            let mut q_candidates: Vec<String> = if declared_q.is_empty() {
+                prefer.iter().map(|s| s.to_string()).collect()
+            } else {
+                prefer
+                    .iter()
+                    .filter(|q| declared_q.iter().any(|d| d == *q))
+                    .map(|s| s.to_string())
+                    .collect()
+            };
+            if q_candidates.is_empty() {
+                let mut d = declared_q.clone();
+                d.sort_by_key(|q| prefer.iter().position(|p| p == q).unwrap_or(99));
+                q_candidates = d;
+            }
+            if q_candidates.is_empty() {
+                q_candidates.push(quality.clone());
+            }
+            let q_json = serde_json::to_string(&q_candidates).unwrap();
 
             let driver = format!(
                 r#"
                 globalThis.__lxState = 'pending';
                 globalThis.__lxOut = '';
                 globalThis.__lxErr = '';
-                try {{
-                  globalThis.__lxDispatch({{
-                    source: {src},
-                    action: 'musicUrl',
-                    info: {{ type: {q}, musicInfo: {info} }}
-                  }}).then(function(v) {{
-                    globalThis.__lxState = 'ok';
-                    globalThis.__lxOut = JSON.stringify(v === undefined ? null : v);
-                  }}, function(e) {{
+                globalThis.__lxQuality = '';
+                (function() {{
+                  const qs = {qs};
+                  const deadline = Date.now() + 22000;
+                  let lastErr = '';
+                  (async function() {{
+                    for (let i = 0; i < qs.length; i++) {{
+                      if (i > 0 && Date.now() > deadline) {{ lastErr = lastErr || '所有音质档位超时'; break; }}
+                      try {{
+                        const v = await globalThis.__lxDispatch({{
+                          source: {src},
+                          action: 'musicUrl',
+                          info: {{ type: qs[i], musicInfo: {info} }}
+                        }});
+                        const u = typeof v === 'string' ? v
+                          : (v && typeof v === 'object' ? String(v.url || v.musicUrl || v.data || '') : '');
+                        if (/^https?:\/\//i.test(u.trim())) {{
+                          globalThis.__lxOut = JSON.stringify(v === undefined ? null : v);
+                          globalThis.__lxQuality = qs[i];
+                          globalThis.__lxState = 'ok';
+                          return;
+                        }}
+                        lastErr = '音质 ' + qs[i] + ' 未返回可用地址';
+                      }} catch (e) {{
+                        lastErr = String(e && e.message ? e.message : (e && e.stack ? e.stack : e));
+                      }}
+                    }}
                     globalThis.__lxState = 'err';
-                    globalThis.__lxErr = String(e && e.message ? e.message : (e && e.stack ? e.stack : e));
-                  }});
-                }} catch (e) {{
-                  globalThis.__lxState = 'err';
-                  globalThis.__lxErr = String(e && e.message ? e.message : (e && e.stack ? e.stack : e));
-                  globalThis.__lxOut = '';
-                }}
+                    globalThis.__lxErr = lastErr || '所有音质档位均失败';
+                  }})();
+                }})();
                 "#,
+                qs = q_json,
                 src = serde_json::to_string(&chosen_src).unwrap(),
-                q = serde_json::to_string(&chosen_q).unwrap(),
                 info = serde_json::to_string(&song_info).unwrap()
             );
             let _: rquickjs::Value = ctx.eval(driver.as_str()).map_err(|e| e.to_string())?;
