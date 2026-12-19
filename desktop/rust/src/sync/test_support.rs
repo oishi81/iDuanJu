@@ -61,6 +61,7 @@ pub fn sub(key: &str, name: &str) -> PluginSubscription {
         plugin_count: 0,
         entries: Vec::new(),
         last_error: None,
+        cms_count: 0,
     }
 }
 
