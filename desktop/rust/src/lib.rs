@@ -957,7 +957,6 @@ mod tests {
                         };
                       },
                       async detail({ id, page = 1, cursor }) {
-                      async detail({ id }) {
                         if (id === 'col1') {
                           if (page === 1) {
                             const items = [];
@@ -981,9 +980,6 @@ mod tests {
                             hasMore: false,
                             items: [
                               { id: `p151_${cursor || 'none'}`, title: '第二页条目' }
-                              { id: 'p1', title: '子条目一', cover: 'https://example.com/c.jpg' },
-                              { id: 'p1', title: '子条目一重复' },
-                              { id: 'p2', title: '子条目二' }
                             ]
                           };
                         }
@@ -1051,11 +1047,6 @@ mod tests {
             150,
             "must keep >120 unique items and dedupe duplicates"
         );
-        let nested = list_detail.data.unwrap()["nestedItems"]
-            .as_array()
-            .unwrap()
-            .clone();
-        assert_eq!(nested.len(), 2, "duplicate nested items must be deduped");
         assert_eq!(nested[0]["id"], "p1");
         assert_eq!(nested[149]["id"], "p150");
         assert_eq!(list_data["nestedHasMore"], true);
@@ -1075,7 +1066,6 @@ mod tests {
         assert_eq!(p2_nested[0]["id"], "p151_cur_p2");
         assert_eq!(p2_data["nestedHasMore"], false);
         assert_eq!(p2_data["nestedTotal"], 281);
-        assert_eq!(nested[1]["id"], "p2");
 
         let _ = std::fs::remove_dir_all(tmp);
     }
