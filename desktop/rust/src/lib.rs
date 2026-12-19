@@ -657,7 +657,6 @@ mod tests {
     }
 
     #[test]
-    fn test_musicfree_sandbox() {
     fn test_m3u_and_musicfree_sandbox() {
         let m3u = "#EXTM3U\n#EXTINF:-1 group-title=\"央视\" tvg-logo=\"https://a/1.png\",CCTV-4K\nhttps://live.example.com/cctv4k.m3u8\n";
         let chs = maccms_tvbox::parse_m3u(m3u);

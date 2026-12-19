@@ -24,9 +24,15 @@ if ! curl -sf -H "$H" "$API/git/ref/heads/ci-logs" >/dev/null; then
 fi
 
 PATH_IN_REPO="logs/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT:-1}/${GITHUB_JOB}.log"
-BODY="{\"message\":\"ci log ${GITHUB_RUN_ID} ${GITHUB_JOB}\",\"branch\":\"ci-logs\",\"content\":\"${B64}\"}"
-
-for attempt in 1 2 3 4; do
+for attempt in 1 2 3 4 5 6 7 8; do
+  # 每次重试前先取分支当前的 blob sha：同一 run 的多个 job 同时写 ci-logs 会互相 409 冲突
+  SHA=$(curl -sf -H "$H" "$API/contents/${PATH_IN_REPO}?ref=ci-logs" \
+    | python3 -c 'import json,sys; print(json.load(sys.stdin).get("sha",""))' 2>/dev/null || true)
+  if [ -n "$SHA" ]; then
+    BODY="{\"message\":\"ci log ${GITHUB_RUN_ID} ${GITHUB_JOB}\",\"branch\":\"ci-logs\",\"content\":\"${B64}\",\"sha\":\"${SHA}\"}"
+  else
+    BODY="{\"message\":\"ci log ${GITHUB_RUN_ID} ${GITHUB_JOB}\",\"branch\":\"ci-logs\",\"content\":\"${B64}\"}"
+  fi
   code=$(curl -s -o "$LOG.upload" -w '%{http_code}' -X PUT \
     -H "$H" -H "Content-Type: application/json" \
     "$API/contents/${PATH_IN_REPO}" -d "$BODY")
@@ -34,7 +40,8 @@ for attempt in 1 2 3 4; do
   if [ "$code" = "201" ] || [ "$code" = "200" ]; then
     exit 0
   fi
-  sleep $((attempt * 3))
+  # 409 = 同一分支并发写冲突；等一会儿再取最新 sha 重试
+  sleep $((attempt * 4))
 done
 
 echo "ci_publish_log: upload failed; last response:"
