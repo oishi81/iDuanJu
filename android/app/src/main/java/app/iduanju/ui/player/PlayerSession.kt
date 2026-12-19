@@ -26,6 +26,7 @@ import app.iduanju.core.hongguo.HGEpisode
 import app.iduanju.core.hongguo.HGPlayLine
 import app.iduanju.core.hongguo.HGSeriesDetail
 import app.iduanju.core.hongguo.HGStream
+import app.iduanju.core.tvbox.Programme
 import app.iduanju.data.WatchProgress
 import app.iduanju.ui.UiEvidence
 import kotlinx.coroutines.CancellationException
@@ -129,6 +130,7 @@ class TrackChoice(val label: String, val detail: String, val selected: Boolean, 
 
 /**
  * Everything the one player knows, for every source: short drama, long video, live playlists, novel video
+ * Everything the one player knows, for every source: short drama, long video, TVBox VOD, TVBox live, novel video
  * books. It owns loading (resolve → open → first frame), lines and qualities, the first-frame watchdog with automatic
  * switching, progress and the sleep timer; the composables only read it and call it. Main thread only.
  */
@@ -172,11 +174,16 @@ class PlayerSession internal constructor(
     } == true
     /** A live channel list: episodes are channels, navigation wraps around, nothing is resumed. */
     val channelList: Boolean get() = detail?.isLive == true || livePlugin
+    /** 回看: the finished programme being played instead of the live signal. */
+    var replay by mutableStateOf<Programme?>(null)
+        private set
     /** Playing the live signal: no time line, speed or seeking. */
     val live: Boolean get() = channelList
+    val live: Boolean get() = channelList && replay == null
     val hasPrev: Boolean get() = if (channelList) episodes.size > 1 else epIndex > 0
     val hasNext: Boolean get() = if (channelList) episodes.size > 1 else epIndex >= 0 && epIndex + 1 < episodes.size
     /** Official 红果 comments, or an external danmaku address delivered with the stream. */
+    /** Official 红果 comments, or the address a TVBox source delivered with the stream. */
     var danmakuUrl by mutableStateOf<String?>(null)
         private set
     val danmakuCapable: Boolean get() = seriesId.all { it.isDigit() } || danmakuUrl != null || PluginDanmaku.capable(seriesId)
@@ -456,6 +463,7 @@ class PlayerSession internal constructor(
     fun select(index: Int) {
         val q = queue
         if (q != null) { q.select(index); return }
+        if (index == epIndex && replay != null) { backToLive(); return }
         if (index == epIndex && error == null && mediaReady) return
         if (index !in episodes.indices) return
         recordProgress(force = true)
@@ -499,9 +507,40 @@ class PlayerSession internal constructor(
         cutAt = -1L
         streams = emptyList(); stream = null; danmakuUrl = null
         ended = false
+        replay = null
         holding = false
         holdLocked = false
         load(positionMs = positionMs, switching = switching, seamlessAuto = seamlessAuto)
+    }
+
+    // ── 回看 ────────────────────────────────────────────────────────────────────────────────────────────
+
+    /** Programmes of the current channel on the day of [at]. */
+    suspend fun programmes(at: Long): List<Programme> {
+        val ep = episode?.takeIf { channelList } ?: return emptyList()
+        return IdjApp.instance.tvbox.guide(ep, at)
+    }
+
+    fun canReplay(p: Programme): Boolean = episode?.takeIf { channelList }?.let { IdjApp.instance.tvbox.catchup(it, p) } != null
+
+    fun playReplay(p: Programme) {
+        if (!channelList || !canReplay(p)) { hint = "这个频道不支持回看"; return }
+        replay = p
+        resetAttempts()
+        streams = emptyList(); stream = null
+        hint = "回看：${p.title}"
+        load(positionMs = null, switching = true)
+    }
+
+    fun backToLive() {
+        if (replay == null) return
+        replay = null
+        holding = false
+        holdLocked = false
+        resetAttempts()
+        streams = emptyList(); stream = null
+        hint = "已返回直播"
+        load(positionMs = null, switching = true)
     }
 
     private fun resetAttempts() {
@@ -638,8 +677,11 @@ class PlayerSession internal constructor(
                 val prepared = if (useVidCache && forced == null && !forceResolve && !channelList) PlayerNextDrama.takePrepared(ep.vid)?.let { pre ->
                     try { pre.await() } catch (e: Exception) { currentCoroutineContext().ensureActive(); null }
                 } else null
+                val program = replay
                 reused = prepared != null || !forceResolve && EpisodeCache.peekResolved(ep) != null
                 val r = EpisodeCache.peekResolved(ep)?.takeIf { prepared != null && !forceResolve } ?: EpisodeCache.resolve(ep, forceResolve).await()
+                val r = if (program != null) withContext(Dispatchers.IO) { IdjApp.instance.tvbox.catchup(ep, program) } ?: throw IllegalStateException("这个频道不支持回看")
+                    else EpisodeCache.peekResolved(ep)?.takeIf { prepared != null && !forceResolve } ?: EpisodeCache.resolve(ep, forceResolve).await()
                 streams = r.streams
                 danmakuUrl = r.danmaku
                 val s = forced?.let { f -> r.streams.firstOrNull { it.streamId == f.streamId } ?: r.streams.firstOrNull { it.quality == f.quality } }
@@ -717,6 +759,8 @@ class PlayerSession internal constructor(
     /** Next episodes: resolved, opened and their first bytes local, plus danmaku prefetch. */
     private fun prefetch(ep: HGEpisode) {
         if (channelList || queued || fixture || (tvPlayback && multiLine) || !IdjApp.instance.settings.prefetchEnabled) return
+        // resolving a TVBox episode may open a hidden page or run scripts: not while another one plays
+        if (channelList || queued || fixture || (tvPlayback && multiLine) || app.iduanju.data.Catalog.isTVBox(seriesId) || !IdjApp.instance.settings.prefetchEnabled) return
         val index = epIndex
         prefetchJob = scope.launch {
             delay(if (clock.dur > 15 * 60_000L) 3_000L else 1_500L)
@@ -973,6 +1017,7 @@ class PlayerSession internal constructor(
         fail(
             when {
                 generateSequence<Throwable>(e) { it.cause }.any { it is PlayerLanRefused } -> "该片源不允许访问局域网地址"
+                generateSequence<Throwable>(e) { it.cause }.any { it is app.iduanju.tvbox.LanRefused } -> app.iduanju.core.tvbox.TVBoxEngine.LAN_REFUSED
                 e.errorCode in 4000..4999 -> "设备无法解码这个视频"
                 e.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED || e.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "网络连接失败，请检查网络后重试"
                 http != null -> "播放地址失效（HTTP $http）"
@@ -993,6 +1038,7 @@ class PlayerSession internal constructor(
             return
         }
         if (queued) return
+        if (replay != null) { backToLive(); return }
         if (live) { reconnect(); return }
         val n = episodes.size
         if (epIndex + 1 < n) {

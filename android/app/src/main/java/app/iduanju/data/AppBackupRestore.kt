@@ -3,6 +3,8 @@ package app.iduanju.data
 import android.content.Context
 import android.util.Base64
 import app.iduanju.IdjApp
+import app.iduanju.core.cms.CMSCategory
+import app.iduanju.core.cms.CMSSite
 import app.iduanju.core.hls.HLSAdFilter
 import app.iduanju.core.manga.MangaItem
 import app.iduanju.core.novel.LegadoCookies
@@ -15,6 +17,8 @@ import app.iduanju.core.plugin.DomainRule
 import app.iduanju.core.plugin.PluginBundle
 import app.iduanju.core.plugin.PluginSubscription
 import app.iduanju.core.tg.TGChannel
+import app.iduanju.core.tvbox.LenientJson
+import app.iduanju.core.tvbox.TVBoxState
 import app.iduanju.manga.MangaStore
 import app.iduanju.music.LXDeclaredPlatform
 import app.iduanju.music.LXMusicSourceConfig
@@ -62,6 +66,7 @@ internal suspend fun AppBackup.restoreImpl(ctx: Context, parsed: JSONObject): Re
     // 恢复前的首页结构：收尾时比对，只有真的变了才重建首页缓存。主线程只读状态，文件摘要走 IO。
     homeRefreshGate.begin(homeFingerprint(app))
     withContext(Dispatchers.Main.immediate) { app.library.flush() }
+    app.tvbox.flushForBackup()
 
     val pulled = ArrayList<WatchProgress>()
     val root = withContext(Dispatchers.IO) {
@@ -118,6 +123,60 @@ internal suspend fun AppBackup.restoreImpl(ctx: Context, parsed: JSONObject): Re
         }
 
         // 3. Legacy tvboxFiles are silently ignored for backward compatibility with older archives.
+        // 3. Restore TVBox files & smart-merge tvbox_store_v2.json
+        val tvboxFiles = obj.optJSONObject("tvboxFiles")
+        if (tvboxFiles != null && tvboxFiles.length() > 0) {
+            val tvboxRoot = File(ctx.filesDir, "tvbox")
+            tvboxRoot.mkdirs()
+            val keys = tvboxFiles.keys()
+            while (keys.hasNext()) {
+                val rel = keys.next()
+                if (rel == "tvbox_store_v2.json" || !isSafeRelativePath(rel)) continue
+                val bytes = runCatching { unb64(tvboxFiles.optString(rel)) }.getOrNull() ?: continue
+                val dest = File(tvboxRoot, rel)
+                dest.parentFile?.mkdirs()
+                writeAtomic(dest, bytes)
+            }
+            val stateB64 = tvboxFiles.optString("tvbox_store_v2.json", "")
+            if (stateB64.isNotEmpty()) {
+                runCatching {
+                    val incBytes = unb64(stateB64)
+                    val stateFile = File(ctx.filesDir, "tvbox_store_v2.json")
+                    val incObj = LenientJson.objectOrNull(String(incBytes, Charsets.UTF_8))
+                    val curObj = stateFile.takeIf { it.isFile }?.let { f -> LenientJson.objectOrNull(f.readText()) }
+                    if (curObj != null && incObj != null) {
+                        val curState = TVBoxState.fromJSON(curObj)
+                        val incState = TVBoxState.fromJSON(incObj)
+                        val incRepoIds = incState.repos.map { it.id }.toHashSet()
+                        val mergedRepos = incState.repos + curState.repos.filterNot { it.id in incRepoIds }
+                        val incDepotIds = incState.depots.map { it.id }.toHashSet()
+                        val mergedDepots = incState.depots + curState.depots.filterNot { it.id in incDepotIds }
+                        val mergedFavs = (incState.favorites + curState.favorites).distinct()
+                        val mergedLastSite = curState.lastSite + incState.lastSite
+                        val mergedLastLive = curState.lastLive + incState.lastLive
+                        val mergedAliases = curState.aliases + incState.aliases
+                        val mergedUnlocked = LinkedHashMap<String, Set<String>>(curState.unlocked)
+                        incState.unlocked.forEach { (k, v) -> mergedUnlocked[k] = (mergedUnlocked[k].orEmpty() + v) }
+                        // 以本机为底：局域网桥接开关、配对码、测速结果只属于本机；其余配置取云端（同步时已是三方合并结果）
+                        val merged = curState.copy(
+                            allowLan = incState.allowLan,
+                            doh = incState.doh,
+                            active = incState.active.ifEmpty { curState.active },
+                            repos = mergedRepos,
+                            depots = mergedDepots,
+                            favorites = mergedFavs,
+                            lastSite = mergedLastSite,
+                            lastLive = mergedLastLive,
+                            aliases = mergedAliases,
+                            unlocked = mergedUnlocked,
+                        )
+                        writeAtomic(stateFile, merged.toJSON().toString().toByteArray(Charsets.UTF_8))
+                    } else {
+                        writeAtomic(stateFile, incBytes)
+                    }
+                }
+            }
+        }
 
         // 4. Restore Legado book sources (smart-merged by bookSourceUrl / sourceUrl)
         val legadoB64 = obj.optString("legadoSourcesBase64", "")
@@ -197,6 +256,7 @@ internal suspend fun AppBackup.restoreImpl(ctx: Context, parsed: JSONObject): Re
     withContext(Dispatchers.Main.immediate) {
         app.plugins.reloadFromDisk()
         app.pluginAccounts.reloadFromPrefs()
+        app.cms.reloadFromPrefs()
         app.library.reloadFromPrefs()
         app.manga.reloadFromPrefs()
         app.tg.reloadFromPrefs()
@@ -210,6 +270,7 @@ internal suspend fun AppBackup.restoreImpl(ctx: Context, parsed: JSONObject): Re
     }
     // 首页结构没变就什么都不清：否则榜单被清空、而首页的加载副作用不会重跑，会一直卡在加载态。
     applyHomeRestore(app)
+    app.tvbox.reloadFromDisk()
 
     val bookSourcesCount = runCatching {
         JSONArray(ctx.getSharedPreferences("novel", Context.MODE_PRIVATE).getString("sources", "[]")).length()
@@ -222,6 +283,7 @@ internal suspend fun AppBackup.restoreImpl(ctx: Context, parsed: JSONObject): Re
     return withContext(Dispatchers.Main.immediate) {
         RestoreSummary(
             plugins = app.plugins.plugins.size,
+            cmsSites = app.cms.sites.size,
             favorites = app.library.favorites.size,
             history = app.library.history.size,
             bookSources = bookSourcesCount,
@@ -361,6 +423,11 @@ private fun AppBackup.mergePortable(ctx: Context, app: IdjApp, portable: JSONObj
     val pulled = app.library.history.filter { it.seriesId in pulledIds }
 
     // Legacy portable.cmsSites is silently ignored.
+    // MacCMS sites
+    portable.optJSONArray("cmsSites")?.let { arr ->
+        val sites = (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(CMSSite::fromJSON) }.filter { it.key.isNotEmpty() && it.api.isNotEmpty() }
+        if (sites.isNotEmpty()) app.cms.mergeSites(sites)
+    }
 
     // Plugin subscriptions
     portable.optJSONArray("pluginSubscriptions")?.let { arr ->
@@ -698,6 +765,8 @@ private fun AppBackup.mergePortable(ctx: Context, app: IdjApp, portable: JSONObj
         if (hp.has("showMangaTab")) st.updateShowMangaTab(hp.optBoolean("showMangaTab", true))
         if (hp.has("showNovelTab")) st.updateShowNovelTab(hp.optBoolean("showNovelTab", true))
         if (hp.has("showMusicTab")) st.updateShowMusicTab(hp.optBoolean("showMusicTab", true))
+        if (hp.has("showTVBoxTab")) st.updateShowTVBoxTab(hp.optBoolean("showTVBoxTab", false))
+        if (hp.has("enableCMS")) st.updateEnableCMS(hp.optBoolean("enableCMS", false))
     }
 
     // Content filter word lists (LWW)
@@ -713,6 +782,7 @@ private fun AppBackup.mergePortable(ctx: Context, app: IdjApp, portable: JSONObj
     }
 
     if (portable.has("adultUnlocked")) app.settings.adultUnlocked = portable.optBoolean("adultUnlocked", false)
+    if (portable.has("adultUnlocked")) app.cms.adultUnlocked = portable.optBoolean("adultUnlocked", false)
     if (portable.has("adStripEnabled")) {
         val ad = portable.optBoolean("adStripEnabled", true)
         app.settings.adStripEnabled = ad
@@ -886,6 +956,10 @@ private fun AppBackup.mergeAndroidPrefs(ctx: Context, allPrefs: JSONObject) {
                 }
                 name == "idj" && k == PluginStore.SUBS && type == "s" -> {
                     val merged = mergeJsonArrayByKey(entry.optString("v", "[]"), sp.getString(k, "[]") ?: "[]", "url")
+                    ed.putString(k, merged)
+                }
+                name == "idj" && k == CMSStore.KEY && type == "s" -> {
+                    val merged = mergeJsonArrayByKey(entry.optString("v", "[]"), sp.getString(k, "[]") ?: "[]", "key")
                     ed.putString(k, merged)
                 }
                 name == "idj" && k == "stv.tg.channels" && type == "s" -> {

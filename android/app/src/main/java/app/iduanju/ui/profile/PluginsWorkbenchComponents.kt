@@ -44,11 +44,14 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.iduanju.IdjApp
+import app.iduanju.core.cms.CMSSite
 import app.iduanju.core.plugin.PluginException
 import app.iduanju.core.plugin.PluginManifest
 import app.iduanju.core.plugin.PluginSubscription
+import app.iduanju.data.CMSStore
 import app.iduanju.plugin.PluginAccountManager
 import app.iduanju.plugin.PluginStore
+import app.iduanju.tvbox.ImportResult
 import app.iduanju.ui.components.CheckRow
 import app.iduanju.ui.components.GlassConfirm
 import app.iduanju.ui.components.GlassMenu
@@ -81,12 +84,14 @@ internal fun SubscriptionDetailContent(
     bottomInset: Dp,
     listState: LazyListState,
     adult: Boolean,
+    enableCMS: Boolean,
     busy: Boolean,
     message: String?,
     error: Boolean,
     installedById: Map<String, PluginStore.Installed>,
     subPresenceCount: Map<String, Int>,
     store: PluginStore,
+    cms: CMSStore,
     search: String,
     onSearchChange: (String) -> Unit,
     selectedType: String,
@@ -123,6 +128,7 @@ internal fun SubscriptionDetailContent(
         val inst = installedById[e.id]
         inst != null && e.version != null && PluginManifest.compare(e.version!!, inst.version) > 0
     }
+    val subVisibleCms = if (enableCMS) sub.cms.filter { it.adult != true || adult } else emptyList()
 
     LazyColumn(
         Modifier.fillMaxSize().imePadding(),
@@ -140,6 +146,7 @@ internal fun SubscriptionDetailContent(
                     MiniBadge("${subVisiblePlugins.size} 插件", c.accent, c.accentSoft)
                     MiniBadge("已装 $subInstalledCount", c.ok, c.okSoft)
                     if (subUpdatableCount > 0) MiniBadge("可更新 $subUpdatableCount", c.accentWarm, c.warmSoft)
+                    if (subVisibleCms.isNotEmpty()) MiniBadge("${subVisibleCms.size} 采集站", c.secondary, c.glass)
                 }
                 if (actionableFiltered.isNotEmpty()) {
                     PillButton(
@@ -227,6 +234,27 @@ internal fun SubscriptionDetailContent(
                 }
             }
         }
+
+        if (subVisibleCms.isNotEmpty()) {
+            item("sub_cms_hdr") {
+                Text("附带采集站（${subVisibleCms.size}）", color = c.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 4.dp, top = 4.dp))
+            }
+            val uniqueSubCms = subVisibleCms.distinctBy { it.api }
+            items(uniqueSubCms, key = { "subc_${it.api}" }) { e ->
+                val added = cms.sites.any { st -> runCatching { app.iduanju.core.cms.MacCMS.normalize(e.api) == st.api }.getOrDefault(false) }
+                Box(Modifier.fillMaxWidth().dsCard(15.dp)) {
+                    EntryRow(
+                        title = e.name,
+                        tags = listOfNotNull("MacCMS", if (e.adult == true) "18+" else null),
+                        action = if (added) null else "添加",
+                        sub = e.api,
+                        padded = true,
+                    ) {
+                        if (!busy) runTask { val st = cms.add(e.name, e.api, e.adult ?: false, "订阅：" + sub.url); "已添加采集站 ${st.name}" }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -280,8 +308,10 @@ internal fun HealthOverviewRow(
 @Composable
 internal fun ModeSwitcherRow(
     effectiveMode: PluginWorkbenchMode,
+    showCmsTab: Boolean,
     installedCount: Int,
     subCount: Int,
+    cmsCount: Int,
     batchMode: Boolean,
     onModeChange: (PluginWorkbenchMode) -> Unit,
     onBatchModeChange: (Boolean) -> Unit,
@@ -304,6 +334,11 @@ internal fun ModeSwitcherRow(
                 PluginWorkbenchMode.WORKBENCH to installedCount,
                 PluginWorkbenchMode.SUBS to subCount,
             )
+            val modes = buildList {
+                add(PluginWorkbenchMode.WORKBENCH to installedCount)
+                add(PluginWorkbenchMode.SUBS to subCount)
+                if (showCmsTab) add(PluginWorkbenchMode.CMS to cmsCount)
+            }
             modes.forEach { (m, count) ->
                 val on = effectiveMode == m
                 Box(
@@ -455,6 +490,7 @@ internal fun SubscriptionSummaryCard(
     visibleCount: Int,
     installedCount: Int,
     updatableCount: Int,
+    showCmsCount: Boolean,
     onClick: () -> Unit,
 ) {
     val c = IdjThemeColors
@@ -477,6 +513,7 @@ internal fun SubscriptionSummaryCard(
                 MiniBadge("$visibleCount 插件", c.secondary, c.glass)
                 if (installedCount > 0) MiniBadge("已装 $installedCount", c.ok, c.okSoft)
                 if (updatableCount > 0) MiniBadge("可更新 $updatableCount", c.accentWarm, c.warmSoft)
+                if (showCmsCount) MiniBadge("${sub.cms.size} 采集站", c.secondary, c.glass)
             }
         }
         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = c.secondary, modifier = Modifier.size(20.dp))
@@ -930,7 +967,22 @@ internal fun PasteDialog(onDismiss: () -> Unit, onDone: (String) -> Unit) {
     var text by remember { mutableStateOf("") }
     GlassConfirm(onDismiss, "粘贴插件内容", "安装", { onDone(text) }, confirmEnabled = text.isNotBlank()) {
         GlassTextField(text, { text = it }, placeholder = ".idjplugin 或 M3U 频道列表", singleLine = false, minLines = 5, maxLines = 8, fontSize = 13.sp)
+        GlassTextField(text, { text = it }, placeholder = ".idjplugin、M3U 频道列表或 TVBox JSON 配置", singleLine = false, minLines = 5, maxLines = 8, fontSize = 13.sp)
         TextAction("从剪贴板粘贴") { clip.getText()?.text?.let { text = it } }
+    }
+}
+
+@Composable
+internal fun CMSDialog(adultUnlocked: Boolean, onDismiss: () -> Unit, onDone: (String, String, Boolean) -> Unit) {
+    var name by remember { mutableStateOf("") }
+    var api by remember { mutableStateOf("") }
+    var adult by remember { mutableStateOf(false) }
+    val ready = api.trim().isNotEmpty()
+    GlassConfirm(onDismiss, "添加采集站", "添加", { onDone(name.trim(), api.trim(), adultUnlocked && adult) }, message = "支持 http(s)://，http 地址会自动改用 https；如需纯 http / IP 接口请在「TVBox 配置 → 手动加站」添加。", confirmEnabled = ready) {
+        GlassTextField(name, { name = it }, label = "名称（可空）")
+        Spacer(Modifier.height(10.dp))
+        GlassTextField(api, { api = it }, label = "采集接口", placeholder = "https://…/api.php/provide/vod/", keyboardOptions = UrlKeyboard, keyboardActions = KeyboardActions(onDone = { if (ready) onDone(name.trim(), api.trim(), adultUnlocked && adult) }))
+        if (adultUnlocked) CheckRow("成人站（解锁成人内容后才显示）", adult, { adult = it })
     }
 }
 

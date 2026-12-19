@@ -660,6 +660,8 @@ class PluginStore(private val ctx: Context,
     sealed class Pasted {
         data class Plugin(val rec: Installed) : Pasted()
         data class Subscription(val sub: PluginSubscription) : Pasted()
+        /** A TVBox config (its text, or its address so relative paths resolve): the TVBox store imports the whole of it. */
+        data class TVBox(val source: String) : Pasted()
     }
     /** iOS PluginInstaller.interpret: an https manifest / .idjplugin / subscription / M3U URL, or a pasted bundle or M3U. Blocking. */
     fun interpret(text: String, origin: String? = null, name: String? = null): Pasted {
@@ -667,11 +669,17 @@ class PluginStore(private val ctx: Context,
         if (M3UImport.isChannelList(t)) return Pasted.Plugin(installM3U(t, null, name, origin ?: "paste"))
         if (!t.startsWith("https://", ignoreCase = true) && !t.startsWith("http://", ignoreCase = true)) {
             if (isUnsupportedTVBox(t)) throw PluginException("E_INSTALL", "不再支持 TVBox 配置，请导入 .idjplugin 插件或订阅")
+            if (isTVBox(t)) return Pasted.TVBox(t)
+            val decoded = runCatching { app.iduanju.core.tvbox.TVBoxDecoder.decode(t.toByteArray()) }.getOrNull()
+            if (decoded != null && isTVBox(decoded)) return Pasted.TVBox(decoded)
             return Pasted.Plugin(install(t, origin ?: "paste"))
         }
         val body = download(t)
         if (M3UImport.isChannelList(body)) return Pasted.Plugin(installM3U(body, t, name, origin ?: t))
         if (isUnsupportedTVBox(body)) throw PluginException("E_INSTALL", "不再支持 TVBox 配置，请导入 .idjplugin 插件或订阅")
+        if (isTVBox(body)) return Pasted.TVBox(t)
+        val decodedBody = runCatching { app.iduanju.core.tvbox.TVBoxDecoder.decode(body.toByteArray()) }.getOrNull()
+        if (decodedBody != null && isTVBox(decodedBody)) return Pasted.TVBox(t)
         val o = runCatching { JSONObject(body) }.getOrNull() ?: throw PluginException("E_INSTALL", "这个链接不是插件 manifest / .idjplugin / 订阅列表 / M3U")
         return when {
             PluginSubscription.isSubscription(o) -> Pasted.Subscription(addSubscription(t))
@@ -688,6 +696,9 @@ class PluginStore(private val ctx: Context,
 
     private fun isUnsupportedTVBox(text: String): Boolean {
         val o = app.iduanju.core.util.LenientJson.objectOrNull(text) ?: return false
+    /** Comments, trailing commas and bare keys are normal in these configs. */
+    private fun isTVBox(text: String): Boolean {
+        val o = app.iduanju.core.tvbox.LenientJson.objectOrNull(text) ?: return false
         return o.has("sites") || o.has("spider") || o.has("lives") || o.has("storeHouse") ||
             o.optJSONArray("pingtai") != null || o.optJSONArray("zhubo") != null ||
             (o.optJSONArray("urls") != null && !o.has("plugins"))

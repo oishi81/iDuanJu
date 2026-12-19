@@ -6,6 +6,7 @@ import app.iduanju.core.hongguo.HGResolvedVideo
 import app.iduanju.core.hongguo.HGStream
 import app.iduanju.core.hongguo.HGStreamKind
 import app.iduanju.core.hongguo.HGSubtitle
+import app.iduanju.core.tvbox.TVBoxId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -73,6 +74,7 @@ object EpisodeCache {
     val folder: String by lazy { dir().canonicalPath + File.separator }
     private fun dir(): File = File(IdjApp.instance.cacheDir, "hg-play").apply { mkdirs() }
     /** Long ids keep a readable head and a hash, so cache filenames stay short and distinct. */
+    /** TVBox ids may be whole addresses: long ones keep a readable head and a hash, so names stay short and distinct. */
     private fun safeName(vid: String) = vid.replace(Regex("[^A-Za-z0-9_-]"), "_").let { if (it.length <= 80) it else it.take(47) + "-" + md5(vid) }
     private fun safePart(s: String?) = s.orEmpty().replace(Regex("[^A-Za-z0-9_-]"), "").take(24).ifEmpty { "q" }
     internal fun md5(s: String): String = java.security.MessageDigest.getInstance("MD5").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
@@ -159,6 +161,7 @@ object EpisodeCache {
         }
         resolving[k]?.task?.takeIf { it.isActive } ?: scope.async(start = CoroutineStart.LAZY) {
             val r = app.iduanju.data.Catalog.resolve(ep, force)
+            val r = if (TVBoxId.isTVBox(ep.vid)) runInterruptible { app.iduanju.data.Catalog.resolve(ep, force) } else app.iduanju.data.Catalog.resolve(ep, force)
             r.also { if (it.streams.isNotEmpty()) resolved[k] = Stamped(it) }
         }.also { task ->
             val entry = Resolving(ep.vid, task)
@@ -170,6 +173,8 @@ object EpisodeCache {
 
     /** Cancel superseded in-flight episode resolutions when switching away. */
     fun abandon(keep: String?) { resolving.values.filter { it.vid != keep }.forEach { it.task.cancel() } }
+    /** TVBox resolving occupies the site's one thread or a hidden page: what nobody is going to play any more ends at once. */
+    fun abandon(keep: String?) { resolving.values.filter { it.vid != keep && TVBoxId.isTVBox(it.vid) }.forEach { it.task.cancel() } }
 
     /** [live] streams are always played from their own address: a rewritten playlist would be a snapshot. */
     suspend fun open(vid: String, s: HGStream, live: Boolean = false, forceSniff: Boolean = false, onStatus: (String) -> Unit = {}): Playable = withContext(Dispatchers.IO) {

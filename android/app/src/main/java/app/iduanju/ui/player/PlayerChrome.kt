@@ -121,11 +121,14 @@ internal fun TopBar(
                 if (!session.queued) {
                     if (session.channelList) {
                         val st = IdjApp.instance.settings
+                        val tv = IdjApp.instance.tvbox
                         val name = session.episode?.title.orEmpty()
                         val fav = st.isLiveFavorite(name)
+                        val fav = tv.isFavorite(name)
                         CircleBtn(if (fav) Icons.Filled.Star else Icons.Filled.StarBorder, if (fav) "取消收藏频道" else "收藏频道", enabled && name.isNotEmpty(), dims.button, dims.buttonIcon,
                             tint = if (fav) pc.accent else Color.White) {
                             st.toggleLiveFavorite(name)
+                            tv.toggleFavorite(name)
                             session.hint = if (fav) "已取消收藏" else "已收藏频道"
                         }
                     } else {
@@ -194,6 +197,7 @@ internal fun BottomConsole(
             MetaRow(session, ui, label, enabled)
             Spacer(Modifier.height(8.dp))
         }
+        if (session.live && !dims.wide) LiveProgramLine(session, Modifier.padding(horizontal = 6.dp).padding(bottom = 10.dp))
         Column(Modifier.fillMaxWidth()
             .then(if (dims.wide) Modifier.glassSurface(RoundedCornerShape(26.dp), backdrop = backdrop, dark = true, base = PlayerGlass, shadowRadius = 16.dp, fallbackAlpha = 0.44f)
                 .padding(horizontal = 16.dp, vertical = 10.dp) else Modifier.padding(horizontal = 4.dp))
@@ -223,6 +227,7 @@ internal fun BottomConsole(
                     }
                 }
                 VodControls(session, ui, dims, enabled)
+                if (session.channelList) ReplayControls(session, ui, dims, enabled) else VodControls(session, ui, dims, enabled)
             } else {
                 // Uncrowded portrait cinema layout (matches iOS Build 45): full-width smooth scrubber + airy 44 dp dock.
                 PlayerTimeBar(session.clock, false, seekPreview, Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
@@ -230,6 +235,11 @@ internal fun BottomConsole(
                 }
                 Spacer(Modifier.height(6.dp))
                 PortraitDock(session, ui, enabled, canToggleOrientation, onOrientation)
+                if (session.channelList) {
+                    ReplayControls(session, ui, dims, enabled)
+                } else {
+                    PortraitDock(session, ui, enabled, canToggleOrientation, onOrientation)
+                }
             }
         }
     }

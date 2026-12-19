@@ -105,6 +105,7 @@ fun ProfileScreen(onOpenDetail: (String) -> Unit = {}) {
     val loginPlugins by remember {
         derivedStateOf {
             val adult = ia.settings.adultUnlocked
+            val adult = ia.cms.adultUnlocked
             // Music plugin logins live inside 「听歌 / 音乐与音源设置」, not stacked on the Profile header.
             ia.plugins.visible(adult).filter { it.type != "music" && ia.plugins.manifest(it.id)?.login == true }
         }
@@ -176,6 +177,7 @@ fun ProfileScreen(onOpenDetail: (String) -> Unit = {}) {
     val contentGroupBlock: @Composable () -> Unit = {
         GroupItem {
             LinkRow("Telegram 频道", ProfileIcons.telegram, trailing = "${ia.tg.visible(ia.settings.adultUnlocked).size} 个") { go("home/channels") }
+            LinkRow("Telegram 频道", ProfileIcons.telegram, trailing = "${ia.tg.visible(ia.cms.adultUnlocked).size} 个") { go("home/channels") }
             RowDivider()
             LinkRow("漫画", ProfileIcons.manga, trailing = ia.manga.favorites.size.takeIf { it > 0 }?.let { "收藏 $it" }) { go("home/manga") }
             RowDivider()
@@ -207,6 +209,7 @@ fun ProfileScreen(onOpenDetail: (String) -> Unit = {}) {
                 if (backupBusy) "正在处理备份…" else "导出完整备份（.idjbackup）",
                 ProfileIcons.backup,
                 sub = "无损打包插件、进度、收藏与书源",
+                sub = "无损打包插件、采集站、TVBox、进度、收藏与书源",
             ) {
                 if (!backupBusy) {
                     val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
@@ -228,6 +231,8 @@ fun ProfileScreen(onOpenDetail: (String) -> Unit = {}) {
         GroupItem {
             val adult = ia.settings.adultUnlocked
             val n = ia.plugins.plugins.count { !it.adult || adult }
+            val adult = ia.cms.adultUnlocked
+            val n = ia.plugins.plugins.count { !it.adult || adult } + if (ia.settings.enableCMS) ia.cms.sites.count { !it.adult || adult } else 0
             LinkRow("片源管理", ProfileIcons.sources, trailing = if (n > 0) "$n 个片源" else "插件驱动") { go("sources") }
             RowDivider()
             LinkRow("插件", ProfileIcons.plugin, trailing = n.takeIf { it > 0 }?.let { "$it 个" }) { go("plugins") }

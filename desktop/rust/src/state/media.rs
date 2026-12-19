@@ -3,11 +3,12 @@ use super::helpers::{
 };
 use super::CoreEngine;
 use crate::crypto_host::decode_bytes;
+use crate::maccms_tvbox::{maccms_category, maccms_detail, maccms_home, maccms_search};
 use crate::models::{
     ActorProfileResult, ActorRankPage, CategoryDef, CelebrityItem, ComicChapter, ComicImageItem,
     ComicPagesResult, DetailBlock, EpisodeItem, FilterOption, FilterPanelResult, FilterRow, HomeResult,
-    InstalledPlugin, MediaDetail, PageResult, PlayLine, PlayResult, PluginType, RankedActorItem, StreamItem,
-    SubtitleItem,
+    InstalledPlugin, MacCmsSite, MediaDetail, PageResult, PlayLine, PlayResult, PluginType,
+    RankedActorItem, StreamItem, SubtitleItem,
 };
 use crate::plugin_runtime::{cookie_header_for_url, invoke_idj1, load_plugin_cookies};
 use crate::proxy::ProxyTicket;
@@ -21,6 +22,25 @@ impl CoreEngine {
     // ==================== Video / ShortDrama / Actor / Filter ====================
 
     pub(super) async fn run_plugin_home(&self, pid: &str) -> Result<Value, (String, String)> {
+        if let Some(site) = self
+            .store
+            .read()
+            .state
+            .maccms_sites
+            .iter()
+            .find(|s| s.key == pid)
+            .cloned()
+        {
+            return maccms_home(&site)
+                .await
+                .map(|mut r| {
+                    for it in &mut r.items {
+                        it.cover = self.proxy_plain_external_image_if_needed(&it.cover);
+                    }
+                    json!(r)
+                })
+                .map_err(|e| ("E_NETWORK".into(), e));
+        }
         let (plugin, script, dir) = self.load_plugin_bundle(pid)?;
         let raw = invoke_idj1(
             plugin.clone(),
@@ -75,6 +95,25 @@ impl CoreEngine {
         session_id: Option<String>,
         seen_ids: Vec<String>,
     ) -> Result<Value, (String, String)> {
+        if let Some(site) = self
+            .store
+            .read()
+            .state
+            .maccms_sites
+            .iter()
+            .find(|s| s.key == pid)
+            .cloned()
+        {
+            return maccms_category(&site, cat_id, page)
+                .await
+                .map(|mut r| {
+                    for it in &mut r.items {
+                        it.cover = self.proxy_plain_external_image_if_needed(&it.cover);
+                    }
+                    json!(r)
+                })
+                .map_err(|e| ("E_NETWORK".into(), e));
+        }
         let (plugin, script, dir) = self.load_plugin_bundle(pid)?;
         let mut arg = json!({
             "id": cat_id,
@@ -433,6 +472,33 @@ impl CoreEngine {
                 }
             }
         }
+        let cms_sites: Vec<MacCmsSite> = {
+            let s = self.store.read();
+            let allow_adult = s.state.settings.show_adult;
+            if s.state.settings.enable_maccms || s.state.settings.enable_tvbox {
+                s.state
+                    .maccms_sites
+                    .iter()
+                    .filter(|c| {
+                        c.enabled && (!c.adult || allow_adult) && (plugin_id.is_empty() || c.key == plugin_id)
+                    })
+                    .cloned()
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        };
+        for site in cms_sites {
+            if let Ok(mut r) = maccms_search(&site, keyword, page).await {
+                if r.has_more {
+                    any_has_more = true;
+                }
+                for it in &mut r.items {
+                    it.cover = self.proxy_plain_external_image_if_needed(&it.cover);
+                }
+                all_items.extend(r.items);
+            }
+        }
         Ok(json!(PageResult {
             items: all_items,
             page,
@@ -494,6 +560,23 @@ impl CoreEngine {
         fallback_title: Option<&str>,
         fallback_cover: Option<&str>,
     ) -> Result<Value, (String, String)> {
+        if let Some(site) = self
+            .store
+            .read()
+            .state
+            .maccms_sites
+            .iter()
+            .find(|s| s.key == pid)
+            .cloned()
+        {
+            return maccms_detail(&site, id)
+                .await
+                .map(|mut r| {
+                    r.cover = self.proxy_plain_external_image_if_needed(&r.cover);
+                    json!(r)
+                })
+                .map_err(|e| ("E_NETWORK".into(), e));
+        }
         let (plugin, script, dir) = self.load_plugin_bundle(pid)?;
         let is_live = plugin.manifest.kind == PluginType::Live;
         let has_detail_cap = plugin.manifest.capabilities.iter().any(|c| c == "detail");

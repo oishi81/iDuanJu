@@ -129,6 +129,13 @@ extension AppControllerPluginsExt on AppController {
     await _runImportTask('正在连接并解析订阅地址…', () async {
       try {
         if (url.toLowerCase().endsWith('.js') ||
+        if (url.toLowerCase().endsWith('.m3u') ||
+            url.toLowerCase().endsWith('.m3u8')) {
+          importingStatusText = '正在拉取 M3U 直播列表…';
+          notifyListeners();
+          await core!.invoke('tvbox.import_m3u', {'url': url, 'name': '订阅直播源'});
+          showToast('已导入 M3U 直播列表');
+        } else if (url.toLowerCase().endsWith('.js') ||
             url.contains('plugins.json')) {
           importingStatusText = '正在下载并校验音乐音源脚本…';
           notifyListeners();
@@ -417,11 +424,13 @@ extension AppControllerPluginsExt on AppController {
     final sub = (res['subscriptions'] as num?)?.toInt() ?? 0;
     final h = (res['history'] as num?)?.toInt() ?? 0;
     final f = (res['favorites'] as num?)?.toInt() ?? 0;
+    final c = (res['cmsSites'] as num?)?.toInt() ?? 0;
     final m = (res['musicPlugins'] as num?)?.toInt() ?? 0;
     if (p > 0) parts.add('插件 $p 个');
     if (sub > 0) parts.add('订阅 $sub 个');
     if (h > 0) parts.add('历史 $h 条');
     if (f > 0) parts.add('收藏 $f 部');
+    if (c > 0) parts.add('采集站 $c 个');
     if (m > 0) parts.add('音乐/NAS $m 个');
     return parts.isEmpty ? '已恢复备份配置与偏好' : '备份恢复成功：${parts.join(" · ")}';
   }
@@ -501,6 +510,14 @@ extension AppControllerPluginsExt on AppController {
           });
           await refreshSnapshot();
           showToast('已导入音乐脚本 ($proto)');
+        } else if (lower.endsWith('.m3u') || lower.endsWith('.m3u8')) {
+          final content = await File(filePath).readAsString();
+          await core!.invoke('tvbox.import_m3u', {
+            'content': content,
+            'name': fileName,
+          });
+          await refreshSnapshot();
+          showToast('已导入本地 M3U 直播源');
         } else if (lower.endsWith('.json') || lower.endsWith('.txt')) {
           final content = await File(filePath).readAsString();
           await core!.invoke('plugin.install_text', {
@@ -511,6 +528,24 @@ extension AppControllerPluginsExt on AppController {
           await refreshSnapshot();
           if (activeSourceId == null && videoSources.isNotEmpty) {
             await selectHomeSource(videoSources.first.$1);
+          if (_looksLikeTvboxOrLive(content)) {
+            await core!.invoke('tvbox.import_json', {
+              'content': content,
+              'name': fileName,
+            });
+            await refreshSnapshot();
+            showToast('已导入 TVBox / 直播配置');
+          } else {
+            await core!.invoke('plugin.install_text', {
+              'text': content,
+              'originUrl': filePath,
+            });
+            invalidateDiscoverCaches();
+            await refreshSnapshot();
+            if (activeSourceId == null && videoSources.isNotEmpty) {
+              await selectHomeSource(videoSources.first.$1);
+            }
+            showToast('已安装插件 JSON');
           }
           showToast('已安装插件 JSON');
         } else {
@@ -520,6 +555,63 @@ extension AppControllerPluginsExt on AppController {
         showToast('处理文件失败：$e');
       }
     });
+  }
+
+  bool _looksLikeTvboxOrLive(String text) {
+    final t = text.trim();
+    if (t.isEmpty || t.contains('"manifest"')) return false;
+    return t.contains('#EXTM3U') ||
+        t.contains('#EXTINF') ||
+        t.contains('#genre#') ||
+        t.contains('"sites"') ||
+        t.contains('"lives"') ||
+        t.contains('"pingtai"') ||
+        t.contains('"zhubo"') ||
+        t.contains('"storeHouse"') ||
+        (t.contains('"urls"') && !t.contains('"plugins"'));
+  }
+
+  Future<bool> importLiveUrl(String rawUrl, {String name = ''}) async {
+    final url = rawUrl.trim();
+    if (url.isEmpty || core == null) return false;
+    bool ok = false;
+    await _runImportTask('正在解析直播源 / TVBox 配置…', () async {
+      try {
+        final res = await core!.invoke('tvbox.import_json', {
+          'url': url,
+          if (name.trim().isNotEmpty) 'name': name.trim(),
+        }) as Map<String, dynamic>;
+        final sites = (res['addedSites'] as num?)?.toInt() ?? 0;
+        final lives = (res['addedLives'] as num?)?.toInt() ?? 0;
+        if (!settings.enableTvbox) {
+          await updateSettings(settings.copyWith(enableTvbox: true));
+        }
+        invalidateDiscoverCaches();
+        await refreshSnapshot();
+        await refreshLogs();
+        final parts = <String>[
+          if (sites > 0) '$sites 个站点',
+          if (lives > 0) '$lives 个直播源',
+        ];
+        showToast(parts.isEmpty ? '配置已存在或无可新增项' : '已导入 ${parts.join(" · ")}');
+        ok = true;
+      } catch (e) {
+        showToast('导入直播源失败：$e');
+      }
+    });
+    return ok;
+  }
+
+  Future<bool> loadLiveSource(String id, {bool silent = false}) async {
+    if (core == null || id.isEmpty) return false;
+    try {
+      await core!.invoke('tvbox.load_live', {'id': id});
+      await refreshSnapshot();
+      return true;
+    } catch (e) {
+      if (!silent) showToast('加载直播频道失败：$e');
+      return false;
+    }
   }
 
   Future<bool> installPluginText(String text) async {
@@ -533,6 +625,26 @@ extension AppControllerPluginsExt on AppController {
           'originUrl': 'paste',
         });
         showToast('已安装插件');
+        if (trimmed.contains('#EXTM3U') || trimmed.contains('#genre#')) {
+          await core!.invoke('tvbox.import_m3u', {
+            'content': trimmed,
+            'name': '粘贴直播列表',
+          });
+          showToast('已导入直播列表');
+        } else if (_looksLikeTvboxOrLive(trimmed)) {
+          final res = await core!.invoke('tvbox.import_json', {
+            'content': trimmed,
+          }) as Map<String, dynamic>;
+          final sites = (res['addedSites'] as num?)?.toInt() ?? 0;
+          final lives = (res['addedLives'] as num?)?.toInt() ?? 0;
+          showToast('已导入 TVBox（$sites 个站点 · $lives 个直播源）');
+        } else {
+          await core!.invoke('plugin.install_text', {
+            'text': trimmed,
+            'originUrl': 'paste',
+          });
+          showToast('已安装插件');
+        }
         invalidateDiscoverCaches();
         musicHubLoaded = false;
         await refreshSnapshot();
@@ -546,6 +658,77 @@ extension AppControllerPluginsExt on AppController {
       }
     });
     return ok;
+  }
+
+  Future<bool> importLiveText(String content, {String name = ''}) async {
+    if (core == null || content.trim().isEmpty) return false;
+    try {
+      final trimmed = content.trim();
+      final res = await core!.invoke('tvbox.import_json', {
+        'content': trimmed,
+        if (name.trim().isNotEmpty) 'name': name.trim(),
+      }) as Map<String, dynamic>;
+      final sites = (res['addedSites'] as num?)?.toInt() ?? 0;
+      final lives = (res['addedLives'] as num?)?.toInt() ?? 0;
+      final parts = <String>[
+        if (sites > 0) '$sites 个站点',
+        if (lives > 0) '$lives 个直播源',
+      ];
+      showToast(parts.isEmpty ? '已导入直播源' : '已导入 ${parts.join(" · ")}');
+      await refreshSnapshot();
+      return true;
+    } catch (e) {
+      showToast('导入直播源失败：$e');
+      return false;
+    }
+  }
+
+  Future<void> removeLiveSource(String id) async {
+    if (core == null) return;
+    try {
+      await core!.invoke('tvbox.remove_live', {'id': id});
+      await refreshSnapshot();
+      showToast('已移除直播源');
+    } catch (e) {
+      showToast('移除失败：$e');
+    }
+  }
+
+  Future<bool> addMacCmsSite({
+    required String name,
+    required String api,
+    bool adult = false,
+  }) async {
+    if (core == null) return false;
+    try {
+      await core!.invoke('maccms.add', {
+        'name': name.trim(),
+        'api': api.trim(),
+        'adult': adult,
+      });
+      if (!settings.enableMaccms) {
+        await updateSettings(settings.copyWith(enableMaccms: true));
+      }
+      await refreshSnapshot();
+      showToast('已添加采集站');
+      return true;
+    } catch (e) {
+      showToast('添加采集站失败：$e');
+      return false;
+    }
+  }
+
+  Future<void> toggleMacCmsSite(String key, bool enabled) async {
+    if (core == null) return;
+    await core!.invoke('maccms.toggle', {'key': key, 'enabled': enabled});
+    await refreshSnapshot();
+  }
+
+  Future<void> removeMacCmsSite(String key) async {
+    if (core == null) return;
+    await core!.invoke('maccms.remove', {'key': key});
+    await refreshSnapshot();
+    showToast('已移除采集站');
   }
 
   Future<void> updatePluginSettings(

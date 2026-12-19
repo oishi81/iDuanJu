@@ -11,6 +11,7 @@ import app.iduanju.core.util.ContentFilter
  * 用户可配置的内容过滤词表（1:1 with iOS `ContentFilterStore`）。
  *
  * 插件、黄果、漫画的结果都由 [ContentFilter] 统一过滤，词表本身随本机保存：
+ * 插件、采集站、TVBox、黄果、漫画的结果都由 [ContentFilter] 统一过滤，词表本身随本机保存：
  * 首次启动用 [ContentFilter.defaultCjk] / [ContentFilter.defaultLatin] / [HuangguoClient.defaultNonConsent] 作为种子，
  * 之后以用户在「我的 → 内容过滤词表」里保存的为准（清空即关闭该组过滤）。改动即时生效，不需要重启。
  */

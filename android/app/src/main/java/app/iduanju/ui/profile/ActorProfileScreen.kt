@@ -58,6 +58,7 @@ fun ActorProfileScreen(actor: HGCelebrity, onBack: () -> Unit, onOpen: (String) 
         if (works != null && profile != null) return@LaunchedEffect
         val pid = actor.pluginId?.takeIf { it.isNotBlank() && ia.plugins.hasCapability(it, "person") }
             ?: ia.plugins.videoPlugins(ia.settings.adultUnlocked, "person").firstOrNull()?.id
+            ?: ia.plugins.videoPlugins(ia.cms.adultUnlocked, "person").firstOrNull()?.id
         if (pid == null) {
             error = "暂未安装支持演员详情的插件"
             return@LaunchedEffect

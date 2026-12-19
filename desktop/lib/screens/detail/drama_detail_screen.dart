@@ -476,6 +476,7 @@ class _DramaDetailScreenState extends State<DramaDetailScreen> {
                             if (detail.nestedItems.isNotEmpty) ...[
                               const SizedBox(height: 18),
                               _RichNestedListSection(detail: detail, ctrl: ctrl),
+                              _RichNestedListSection(items: detail.nestedItems, ctrl: ctrl),
                             ] else if (detail.blocks.isNotEmpty) ...[
                               const SizedBox(height: 18),
                               _RichDetailBlocksSection(detail: detail, ctrl: ctrl),
@@ -864,9 +865,11 @@ class _DramaDetailScreenState extends State<DramaDetailScreen> {
 
 class _RichNestedListSection extends StatefulWidget {
   final MediaDetail detail;
+  final List<MediaItem> items;
   final AppController ctrl;
 
   const _RichNestedListSection({required this.detail, required this.ctrl});
+  const _RichNestedListSection({required this.items, required this.ctrl});
 
   @override
   State<_RichNestedListSection> createState() => _RichNestedListSectionState();
@@ -877,6 +880,7 @@ class _RichNestedListSectionState extends State<_RichNestedListSection> {
 
   bool get _prefersLandscape {
     final sample = widget.detail.nestedItems.take(8).toList();
+    final sample = widget.items.take(8).toList();
     final wide = sample.where((x) => x.orientation == 'landscape').length;
     return wide >= ((sample.length + 1) ~/ 2).clamp(1, 8);
   }
@@ -890,6 +894,7 @@ class _RichNestedListSectionState extends State<_RichNestedListSection> {
     final badgeText = (hasMore && total > items.length)
         ? '已加载 ${items.length} / 共 $total 部'
         : '共 $total 部';
+    final items = widget.items;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -901,6 +906,7 @@ class _RichNestedListSectionState extends State<_RichNestedListSection> {
               padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
               decoration: BoxDecoration(color: c.surface, borderRadius: BorderRadius.circular(999)),
               child: Text(badgeText, style: TextStyle(color: c.secondary, fontSize: 12, fontWeight: FontWeight.w600)),
+              child: Text('共 ${items.length} 部', style: TextStyle(color: c.secondary, fontSize: 12, fontWeight: FontWeight.w600)),
             ),
             const Spacer(),
             YMControlSurface(

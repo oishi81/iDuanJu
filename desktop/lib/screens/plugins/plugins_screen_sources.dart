@@ -329,6 +329,10 @@ extension _PluginsScreenSourcesExt on _PluginsScreenState {
                                       ),
                                     ],
                                   ),
+                                    if (sub.cmsCount > 0) ...[
+                                      const SizedBox(width: 6),
+                                      _buildMiniTag(c, '${sub.cmsCount} 采集站', color: c.accentWarm),
+                                    ],
                                 ),
                                 const SizedBox(width: 10),
                                 YMAsyncButton(
@@ -370,6 +374,197 @@ extension _PluginsScreenSourcesExt on _PluginsScreenState {
                             ),
                           ),
                         ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildMacCmsMode(IdjColors c, AppController ctrl) {
+    final q = _cmsSearch.trim().toLowerCase();
+    final filtered = ctrl.maccmsSites.where((s) {
+      if (_cmsFilter == 'enabled' && !s.enabled) return false;
+      if (_cmsFilter == 'disabled' && s.enabled) return false;
+      if (_cmsFilter == 'adult' && !s.adult) return false;
+      if (q.isNotEmpty) {
+        if (!'${s.name} ${s.api}'.toLowerCase().contains(q)) return false;
+      }
+      return true;
+    }).toList();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            SizedBox(
+              width: 280,
+              height: 36,
+              child: YMTextField(
+                controller: _cmsSearchCtrl,
+                placeholder: '搜索采集站名称或接口地址…',
+                leadingIcon: Icons.search_rounded,
+                onChanged: (v) => _rebuild(() => _cmsSearch = v),
+              ),
+            ),
+            const SizedBox(width: 10),
+            _buildFilterChip(
+              c,
+              label: '全部 ${ctrl.maccmsSites.length}',
+              active: _cmsFilter == 'all',
+              onTap: () => _rebuild(() => _cmsFilter = 'all'),
+            ),
+            const SizedBox(width: 6),
+            _buildFilterChip(
+              c,
+              label: '已启用',
+              active: _cmsFilter == 'enabled',
+              accent: c.ok,
+              onTap: () => _rebuild(() => _cmsFilter = 'enabled'),
+            ),
+            const SizedBox(width: 6),
+            _buildFilterChip(
+              c,
+              label: '已停用',
+              active: _cmsFilter == 'disabled',
+              onTap: () => _rebuild(() => _cmsFilter = 'disabled'),
+            ),
+            if (ctrl.maccmsSites.any((s) => s.adult)) ...[
+              const SizedBox(width: 6),
+              _buildFilterChip(
+                c,
+                label: '18+',
+                active: _cmsFilter == 'adult',
+                accent: c.danger,
+                onTap: () => _rebuild(() => _cmsFilter = 'adult'),
+              ),
+            ],
+            const Spacer(),
+            YMAsyncButton(
+              label: ctrl.testingSourceSpeed ? '测速中…' : '一键测速',
+              icon: Icons.bolt_rounded,
+              height: 32,
+              padding: const EdgeInsets.symmetric(horizontal: 11),
+              onPressed: ctrl.testingSourceSpeed ? null : ctrl.runSourcesSpeedTest,
+            ),
+            if (ctrl.deadTestedSourceCount > 0) ...[
+              const SizedBox(width: 6),
+              YMAsyncButton(
+                label: '停用失效 (${ctrl.deadTestedSourceCount})',
+                icon: Icons.cleaning_services_rounded,
+                height: 32,
+                padding: const EdgeInsets.symmetric(horizontal: 11),
+                onPressed: ctrl.disableDeadTestedSources,
+              ),
+            ],
+            const SizedBox(width: 8),
+            YMAsyncButton(
+              label: '添加采集站',
+              icon: Icons.add_rounded,
+              filled: true,
+              height: 32,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              onPressed: () => _openAddPluginModal(initialTab: 2),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        Expanded(
+          child: ctrl.maccmsSites.isEmpty
+              ? _buildEmptyCard(
+                  c,
+                  icon: Icons.dns_rounded,
+                  title: '暂未添加苹果 CMS 采集站',
+                  subtitle: '点击右上角「添加采集站」填入公开 HTTPS 采集接口（?ac=list / ?ac=detail）即可聚合检索。',
+                  actionLabel: '添加采集站',
+                  onAction: () => _openAddPluginModal(initialTab: 2),
+                )
+              : filtered.isEmpty
+              ? _buildEmptyCard(
+                  c,
+                  icon: Icons.filter_list_off_rounded,
+                  title: '没有匹配的采集站',
+                  subtitle: '请更换搜索关键词或重置筛选。',
+                  actionLabel: '重置筛选',
+                  onAction: () async {
+                    _cmsSearchCtrl.clear();
+                    _rebuild(() {
+                      _cmsSearch = '';
+                      _cmsFilter = 'all';
+                    });
+                  },
+                )
+              : ListView.separated(
+                  padding: const EdgeInsets.only(bottom: 72),
+                  itemCount: filtered.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 8),
+                  itemBuilder: (context, index) {
+                    final site = filtered[index];
+                    return Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                      decoration: BoxDecoration(
+                        color: c.surface,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: c.hairline),
+                      ),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 8,
+                            height: 8,
+                            decoration: BoxDecoration(color: site.enabled ? c.ok : c.tertiary, shape: BoxShape.circle),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Text(
+                                      site.name,
+                                      style: TextStyle(color: c.text, fontSize: 13.5, fontWeight: FontWeight.w700),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    _buildMiniTag(c, 'MacCMS', color: c.secondary),
+                                    if (site.adult) ...[
+                                      const SizedBox(width: 6),
+                                      _buildMiniTag(c, '18+', color: c.danger),
+                                    ],
+                                    if (ctrl.sourceLatencyMs.containsKey(site.key)) ...[
+                                      const SizedBox(width: 6),
+                                      _buildMiniTag(
+                                        c,
+                                        ctrl.sourceLatencyMs[site.key]! > 0
+                                            ? '${ctrl.sourceLatencyMs[site.key]}ms'
+                                            : '失效',
+                                        color: ctrl.sourceLatencyMs[site.key]! > 0 ? c.ok : c.danger,
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  site.api,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: IdjFonts.monoStyle(color: c.secondary, fontSize: 11.5),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          YMToggleSwitch(value: site.enabled, onChanged: (v) => ctrl.toggleMacCmsSite(site.key, v)),
+                          const SizedBox(width: 6),
+                          YMAsyncIconButton(
+                            icon: Icons.delete_outline_rounded,
+                            tooltip: '移除采集站',
+                            onPressed: () => ctrl.removeMacCmsSite(site.key),
                       ),
                     );
                   },

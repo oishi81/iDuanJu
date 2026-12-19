@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   ios:
@@ -88,12 +88,20 @@ jobs:
         working-directory: android
         shell: bash
         run: |
+          set -o pipefail
           chmod +x gradlew
+          LOG="${RUNNER_TEMP}/ci.log"
           for attempt in 1 2 3; do
-            ./gradlew :app:assembleRelease --stacktrace && exit 0
+            if ./gradlew :app:assembleRelease --stacktrace 2>&1 | tee -a "$LOG"; then exit 0; fi
             if [ "$attempt" -eq 3 ]; then exit 1; fi
             sleep $((attempt * 20))
           done
+      - name: Publish failure log
+        if: failure()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci_publish_log.sh "${RUNNER_TEMP}/ci.log"
       - uses: actions/upload-artifact@v4
         with:
           name: android-apk
@@ -123,7 +131,13 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x desktop/scripts/build_macos.sh
-          desktop/scripts/build_macos.sh --dmg "$RUNNER_TEMP/dist-macos"
+          desktop/scripts/build_macos.sh --dmg "$RUNNER_TEMP/dist-macos" 2>&1 | tee -a "$RUNNER_TEMP/ci.log"
+      - name: Publish failure log
+        if: failure()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci_publish_log.sh "$RUNNER_TEMP/ci.log"
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-macos
@@ -172,14 +186,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          (cd desktop/rust && cargo test --locked && cargo build --locked --release)
-          (cd desktop && flutter pub get && flutter analyze && flutter test test/widget_test.dart)
+          (cd desktop/rust && cargo test --locked && cargo build --locked --release) 2>&1 | tee -a "$RUNNER_TEMP/ci.log"
+          (cd desktop && flutter pub get && flutter analyze && flutter test test/widget_test.dart) 2>&1 | tee -a "$RUNNER_TEMP/ci.log"
       - name: Build macOS Intel release DMG
         shell: bash
         run: |
           set -euo pipefail
           chmod +x desktop/scripts/build_macos.sh
-          desktop/scripts/build_macos.sh --dmg "$RUNNER_TEMP/dist-macos-intel"
+          desktop/scripts/build_macos.sh --dmg "$RUNNER_TEMP/dist-macos-intel" 2>&1 | tee -a "$RUNNER_TEMP/ci.log"
+      - name: Publish failure log
+        if: failure()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci_publish_log.sh "$RUNNER_TEMP/ci.log"
       - name: Verify app is macOS 10.15 compatible
         continue-on-error: true
         shell: bash
@@ -277,7 +297,16 @@ jobs:
           if (-not (Get-Command iscc.exe -ErrorAction SilentlyContinue) -and -not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
             choco install innosetup -y --no-progress
           }
-          .\desktop\scripts\build_windows.ps1 -OutDir "$env:RUNNER_TEMP\dist-windows"
+          $log = Join-Path $env:RUNNER_TEMP 'ci.log'
+          & .\desktop\scripts\build_windows.ps1 -OutDir "$env:RUNNER_TEMP\dist-windows" *>&1 | Tee-Object -FilePath $log -Append
+          $code = $LASTEXITCODE
+          if ($code -ne 0) { exit $code }
+      - name: Publish failure log
+        if: failure()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci_publish_log.sh "$(cygpath -u "$RUNNER_TEMP")/ci.log"
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-windows

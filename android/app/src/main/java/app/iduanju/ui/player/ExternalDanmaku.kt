@@ -3,6 +3,7 @@ package app.iduanju.ui.player
 import app.iduanju.core.hongguo.HGDanmaku
 import app.iduanju.core.hongguo.HGDanmakuResult
 import app.iduanju.core.util.LenientJson
+import app.iduanju.core.tvbox.LenientJson
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
@@ -12,6 +13,7 @@ import java.util.zip.Inflater
 import java.util.zip.InflaterInputStream
 
 /** External danmaku stream: Bilibili XML (`<d p="time,mode,size,color,…">`) or DPlayer-style JSON. */
+/** Comments delivered with a TVBox stream: Bilibili XML (`<d p="time,mode,size,color,…">`) or DPlayer-style JSON. */
 internal object ExternalDanmaku {
     private const val MAX_BYTES = 8 shl 20
     private const val MAX_ITEMS = 6_000
@@ -22,6 +24,7 @@ internal object ExternalDanmaku {
     /** Blocking; call off the main thread. [lan]: may the address lead into the local network. */
     fun fetch(url: String, lan: Boolean = true): HGDanmakuResult = try {
         val text = PlayerHttp.client(lan).newCall(Request.Builder().url(url).header("User-Agent", PlayerHttp.DEFAULT_UA).build()).execute().use { resp ->
+        val text = PlayerHttp.client(lan).newCall(Request.Builder().url(url).header("User-Agent", app.iduanju.core.cms.MacCMS.UA).build()).execute().use { resp ->
             if (!resp.isSuccessful) return HGDanmakuResult(emptyList(), error = "弹幕 HTTP ${resp.code}")
             val body = resp.body ?: return HGDanmakuResult(emptyList())
             // OkHttp only undoes gzip; the Bilibili endpoint answers with a raw deflate stream.

@@ -3,8 +3,11 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+// TVBox Python sites need the embedded interpreter (wheels are fetched at build time): opt in with -Pidj.python=true.
+val withPython = providers.gradleProperty("idj.python").orNull == "true"
 // Telegram TDLib native engine (precompiled Maven Central AAR, BSL-1.0, NDK android-21 + 16KB aligned). Enabled by default; opt out with -Pidj.tdlib=false.
 val withTdlib = providers.gradleProperty("idj.tdlib").orNull != "false"
+if (withPython) apply(plugin = "com.chaquo.python")
 // Android 5.0 (API 21): every bundled library and native .so declares minSdk 21 or lower.
 val MIN_SDK_VERSION = 21
 
@@ -24,6 +27,9 @@ android {
         versionCode = 136
         versionName = "1.0.36-android"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // Chaquopy requires an explicit ABI list (each one costs about 17 MB): ARM by default, emulators with
+        // -Pidj.abis=arm64-v8a,armeabi-v7a,x86_64. Without Python every ABI of the native dependencies is packaged.
+        if (withPython) ndk { abiFilters += providers.gradleProperty("idj.abis").orElse("arm64-v8a,armeabi-v7a").get().split(',').map { it.trim() } }
     }
     val localKeystore = rootProject.file("../local-plugins/iduanju-local.jks")
     val envKeystore = System.getenv("ANDROID_KEYSTORE_PATH")
@@ -74,10 +80,39 @@ android {
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
     // 推荐插件: the same .idjplugin bundles the iOS app ships (STV/Resources/Plugins), copied at build time
     sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/idj-assets"))
+    sourceSets["main"].java.srcDir(if (withPython) "src/python/java" else "src/nopython/java")
     sourceSets["main"].java.srcDir(if (withTdlib) "src/tdlib/java" else "src/notdlib/java")
 }
 composeCompiler {
     stabilityConfigurationFiles.add(layout.projectDirectory.file("compose_compiler_config.conf"))
+}
+// The script runtimes are shared with iOS (shared/tvbox); ios_site is the iOS-only replacement for the pip packages below.
+val copyTVBoxScripts by tasks.registering(Sync::class) {
+    from(rootProject.file("../shared/tvbox/js"))
+    into(layout.buildDirectory.dir("generated/idj-assets/tvbox/js"))
+}
+val copyTVBoxPython by tasks.registering(Sync::class) {
+    from(rootProject.file("../shared/tvbox/py")) { exclude("ios_site/**", "**/__pycache__/**") }
+    from("src/python/py")
+    into(layout.buildDirectory.dir("generated/tvbox-py"))
+}
+if (withPython) {
+    extensions.configure<com.chaquo.python.ChaquopyExtension> {
+        defaultConfig {
+            // Python 3.8: the only interpreter for which Chaquopy 15.0.x still ships android_21 wheels (minSdk 21) of
+            // lxml / pycryptodome; 3.9+ wheels are android_24 only and fall back to source builds that cannot compile.
+            version = "3.8"
+            pip {
+                // Chaquopy 的仓库放主索引：PyPI 上 lxml / pycryptodome 的更新版本只有源码包，Android 上编译不过；
+                // pypi-13.1 是 Chaquopy 15.0.x 对应的仓库地址，升级 Chaquopy 时同步修改。PyPI 与 Chaquo 在慢网络下常超时，放宽 pip 超时与重试。
+                options("--index-url", "https://chaquo.com/pypi-13.1", "--extra-index-url", "https://pypi.org/simple", "--timeout", "120", "--retries", "10")
+                // lxml / pycryptodome 锁定在 Chaquopy 仓库提供 android_21 wheel 的版本：更新的版本只有源码包，Android 上编译不过
+                listOf("requests", "lxml==4.6.3", "pycryptodome==3.9.4", "pyquery==1.4.3", "beautifulsoup4").forEach { install(it) }
+            }
+        }
+        sourceSets.getByName("main") { setSrcDirs(listOf(layout.buildDirectory.dir("generated/tvbox-py").get().asFile)) }
+    }
+    tasks.configureEach { if (name.contains("Python") && name != "copyTVBoxPython") dependsOn(copyTVBoxPython) }
 }
 val copyBundledPlugins by tasks.registering {
     val srcDir = rootProject.file("../STV/Resources/Plugins")
@@ -98,6 +133,7 @@ val copySharedLicenses by tasks.registering(Sync::class) {
     into(layout.buildDirectory.dir("generated/idj-assets/licenses"))
 }
 tasks.named("preBuild") { dependsOn(copyBundledPlugins, copySharedLicenses) }
+tasks.named("preBuild") { dependsOn(copyBundledPlugins, copySharedLicenses, copyTVBoxScripts, copyTVBoxPython) }
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
     implementation(project(":core"))
@@ -121,6 +157,7 @@ dependencies {
     implementation("androidx.media3:media3-session:1.5.1")
     implementation("androidx.media3:media3-exoplayer-hls:1.5.1")
     // Additional stream formats for live/M3U & video plugins: DASH / SmoothStreaming / RTSP / RTMP
+    // TVBox sources: DASH / SmoothStreaming / RTSP / RTMP, picked by format or content type
     implementation("androidx.media3:media3-exoplayer-dash:1.5.1")
     implementation("androidx.media3:media3-exoplayer-smoothstreaming:1.5.1")
     implementation("androidx.media3:media3-exoplayer-rtsp:1.5.1")
@@ -136,6 +173,7 @@ dependencies {
         implementation("io.github.tdlib-android:core:0.1.4")
     }
     // JSON serialization for Music models and backup snapshots
+    // Host API of TVBox jars (com.github.catvod.utils.Json and jars compiled against the host's gson)
     implementation("com.google.code.gson:gson:2.11.0")
     // Android TV 正式端（app.iduanju.ui.tv）：tv-material 1.0.x 与 Compose BOM 2024.12.01（Compose 1.7.6）兼容
     implementation("androidx.tv:tv-material:1.0.0")

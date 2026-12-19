@@ -83,6 +83,7 @@ fun CategoryScreen(onOpenDetail: (String) -> Unit, onSearch: (() -> Unit)? = nul
     var panelGen by vm.panelGen
 
     val adult = ia.settings.adultUnlocked
+    val adult = ia.cms.adultUnlocked
     val videoPlugins by remember(adult) {
         derivedStateOf {
             ia.plugins.videoPlugins(adult).sortedByDescending { p ->
@@ -146,6 +147,7 @@ fun CategoryScreen(onOpenDetail: (String) -> Unit, onSearch: (() -> Unit)? = nul
     }
     val activeRankCat = visibleRankSubs.firstOrNull { it.id == selectedCatId } ?: visibleRankSubs.firstOrNull()
     fun shortLabel(cat: app.iduanju.core.hongguo.VideoCategory): String =
+    fun shortLabel(cat: app.iduanju.core.cms.CMSCategory): String =
         if (rankGroups.isNotEmpty() && '·' in cat.name) cat.name.substringAfter('·') else cat.name
 
     fun load(reset: Boolean) {
@@ -575,6 +577,7 @@ class CategoryState : androidx.lifecycle.ViewModel() {
     val selectedGroup = mutableStateOf("")
     val selectedCatId = mutableStateOf("")
     val rankCats = androidx.compose.runtime.mutableStateListOf<app.iduanju.core.hongguo.VideoCategory>()
+    val rankCats = androidx.compose.runtime.mutableStateListOf<app.iduanju.core.cms.CMSCategory>()
     val panel = mutableStateOf<HGPanel?>(null)
     val panelErr = mutableStateOf<String?>(null)
     val selected = androidx.compose.runtime.mutableStateMapOf<String, String>()

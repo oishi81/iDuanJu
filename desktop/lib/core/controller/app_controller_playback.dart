@@ -145,6 +145,8 @@ extension AppControllerPlaybackExt on AppController {
     if (hit != null) return displaySourceName(hit.$1, hit.$2);
     final p = plugins.where((x) => x.id == pluginId).firstOrNull;
     if (p != null) return displaySourceName(p.id, p.name);
+    final m = maccmsSites.where((x) => x.key == pluginId).firstOrNull;
+    if (m != null) return displaySourceName(m.key, m.name);
     return pluginId;
   }
 
@@ -801,6 +803,49 @@ extension AppControllerPlaybackExt on AppController {
     notifyListeners();
   }
 
+  Future<void> playLiveChannel(TvChannel ch) async {
+    if (floatingVideoActive) {
+      await closeFloatingVideo();
+    }
+    musicNowPlayingOpen = false;
+    await _resetVideoStageForNewPlayback(clearPlayCache: true);
+    final gen = _playGen;
+    activeDetail = null;
+    activePlayResult = null;
+    activeLiveChannelTitle = ch.name;
+    var playUrl = ch.url;
+    final needsLocalProxy =
+        (settings.proxyMode == 'manual' && settings.proxyUrl.isNotEmpty) ||
+        (settings.proxyMode == 'system' && detectedSystemProxy != null);
+    if (needsLocalProxy &&
+        core != null &&
+        (playUrl.startsWith('http://') || playUrl.startsWith('https://')) &&
+        !playUrl.startsWith('http://127.0.0.1:') &&
+        !playUrl.startsWith('http://localhost:')) {
+      try {
+        final wrapped = await core!.invoke('proxy.wrap_stream', {'url': playUrl});
+        if (_disposed || gen != _playGen) return;
+        if (wrapped is Map) {
+          final u = (wrapped['url'] ?? '').toString().trim();
+          if (u.isNotEmpty) playUrl = u;
+        }
+      } catch (_) {}
+    }
+    _activeStreamUrl = playUrl;
+    _activeStreamHeaders = const {};
+    _interruptMusicForVideo();
+    _awaitingOpenResult = true;
+    _pendingOpenError = null;
+    await videoPlayer.open(Media(playUrl));
+    if (_disposed || gen != _playGen) return;
+    await videoPlayer.setRate(1.0);
+    _openingVideo = false;
+    _flushPendingOpenError(gen);
+    _checkMarkFirstFrameReady();
+    _armBlackScreenWatchdog(gen);
+    notifyListeners();
+  }
+
   Future<void> setPlaybackSpeed(double speed, {bool persistDefault = true}) async {
     playbackSpeed = speed;
     if (!isPlayingLive) {
@@ -1191,6 +1236,12 @@ extension AppControllerPlaybackExt on AppController {
   void closeComic() {
     comicImmersive = false;
     activeTab = _returnTab == NavTab.comic ? NavTab.home : _returnTab;
+    notifyListeners();
+  }
+
+  void setTvImmersive(bool on) {
+    if (tvImmersive == on) return;
+    tvImmersive = on;
     notifyListeners();
   }
 

@@ -5,6 +5,7 @@ import java.net.Inet6Address
 import java.net.InetAddress
 
 /** Plugin network guard (iOS NetGuard): no IP literals, nothing resolving to loopback/private ranges. */
+/** Plugin / 采集站 network guard (iOS NetGuard): no IP literals, nothing resolving to loopback/private ranges. */
 object NetGuard {
     @Volatile var resolverOverride: ((String) -> List<String>)? = null
     private val cache = HashMap<String, Pair<Long, Boolean>>()

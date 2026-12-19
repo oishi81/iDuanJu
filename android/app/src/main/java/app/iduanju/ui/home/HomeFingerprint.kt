@@ -1,6 +1,7 @@
 package app.iduanju.ui.home
 
 import app.iduanju.IdjApp
+import app.iduanju.core.cms.CMSSite
 import app.iduanju.data.SettingsStore
 import app.iduanju.plugin.PluginStore
 import kotlinx.coroutines.Dispatchers
@@ -25,9 +26,11 @@ internal fun stableDigest(bytes: ByteArray): String =
  * 首页结构指纹：只装「决定首页有哪些页、哪些榜、拉什么数据」的东西。
  * 两份指纹相等即说明同步没有改变首页结构，这时清缓存只会把已经拉好的榜单白白扔掉。
  * 插件脚本内容都参与：同版本脚本被替换后，首页也必须重建。
+ * 插件脚本内容与采集站完整配置都参与：同版本脚本被替换、站点换了接口地址，首页也必须重建。
  */
 internal data class HomeFingerprint(
     val plugins: List<String>,
+    val cmsSites: List<String>,
     val homePrefs: List<String>,
 )
 
@@ -37,11 +40,13 @@ internal data class HomeFingerprint(
  */
 internal data class HomeStateSnapshot(
     val plugins: List<PluginStore.Installed>,
+    val cmsSites: List<CMSSite>,
     val homePrefs: List<String>,
 ) {
     companion object {
         fun of(app: IdjApp): HomeStateSnapshot = HomeStateSnapshot(
             plugins = app.plugins.plugins.toList(),
+            cmsSites = app.cms.sites.toList(),
             homePrefs = homePrefsFingerprint(app.settings),
         )
     }
@@ -51,6 +56,7 @@ internal data class HomeStateSnapshot(
 internal suspend fun HomeStateSnapshot.toFingerprint(filesDir: File): HomeFingerprint = withContext(Dispatchers.IO) {
     HomeFingerprint(
         plugins = plugins.map { pluginEntry(it, File(filesDir, "plugins/${it.id}")) },
+        cmsSites = cmsSites.map(::cmsSiteEntry),
         homePrefs = homePrefs,
     )
 }
@@ -67,6 +73,15 @@ internal fun pluginFilesDigest(dir: File): String = stableDigest(
     }.toByteArray(Charsets.UTF_8),
 )
 
+/** 一个采集站在首页里的身份：地址、分类、成人、启用与来源合成的完整同步配置摘要。 */
+internal fun cmsSiteEntry(site: CMSSite): String {
+    val config = listOf(
+        site.name, site.api, site.adult.toString(), site.enabled.toString(), site.origin,
+        site.categories.joinToString(",") { "${it.id}:${it.name}" },
+    ).joinToString("|")
+    return "${site.key}@${stableDigest(config.toByteArray(Charsets.UTF_8))}"
+}
+
 /** 首页设置：排序、隐藏、文件夹、别名、置顶搜索源与功能 Tab 开关。 */
 internal fun homePrefsFingerprint(st: SettingsStore): List<String> = listOf(
     "order=" + st.homeOrder.joinToString(","),
@@ -78,5 +93,6 @@ internal fun homePrefsFingerprint(st: SettingsStore): List<String> = listOf(
     "pinned=" + st.pinnedSearchSources.joinToString(","),
     "tabs=" + listOf(
         st.showChannelsTab, st.showMangaTab, st.showNovelTab, st.showMusicTab,
+        st.showChannelsTab, st.showMangaTab, st.showNovelTab, st.showMusicTab, st.showTVBoxTab, st.enableCMS,
     ).joinToString(","),
 )

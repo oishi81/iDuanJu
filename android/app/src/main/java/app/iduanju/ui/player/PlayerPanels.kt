@@ -132,6 +132,7 @@ internal fun BoxScope.PanelHost(
             ) { activePanel ->
                 val scrollable = activePanel != PlayerPanel.Episodes &&
                     activePanel != PlayerPanel.Channels
+                    activePanel != PlayerPanel.Channels && activePanel != PlayerPanel.Guide
                 Column((if (scrollable) Modifier.verticalScroll(rememberScrollState()) else Modifier).fillMaxWidth()) {
                     when (activePanel) {
                         PlayerPanel.Episodes -> EpisodesPanel(session, onPick = { session.select(it); ui.panel = null }, onSeason = { ui.panel = null; onSwitchSeries(it) })
@@ -141,6 +142,7 @@ internal fun BoxScope.PanelHost(
                         PlayerPanel.More -> MorePanel(session, ui, enhance, nextDrama, onCopyTitle)
                         PlayerPanel.Danmaku -> DanmakuSettingsSheet(pc = IdjDarkColors, onDismiss = { ui.panel = null }, onReset = { session.hint = "弹幕设置已重置" })
                         PlayerPanel.Channels -> ChannelList(session, Modifier.fillMaxWidth().weight(1f, fill = false)) { session.select(it) }
+                        PlayerPanel.Guide -> GuidePanel(session, Modifier.fillMaxWidth().weight(1f, fill = false)) { ui.panel = null }
                         null -> Unit
                     }
                 }
@@ -152,6 +154,7 @@ internal fun BoxScope.PanelHost(
 private fun panelName(p: PlayerPanel?): String = when (p) {
     PlayerPanel.Episodes -> "选集"; PlayerPanel.Speed -> "倍速"; PlayerPanel.Quality -> "画质"; PlayerPanel.Tracks -> "音轨字幕"
     PlayerPanel.More -> "更多设置"; PlayerPanel.Danmaku -> "弹幕设置"; PlayerPanel.Channels -> "频道"; null -> ""
+    PlayerPanel.More -> "更多设置"; PlayerPanel.Danmaku -> "弹幕设置"; PlayerPanel.Channels -> "频道"; PlayerPanel.Guide -> "节目单"; null -> ""
 }
 
 @Composable

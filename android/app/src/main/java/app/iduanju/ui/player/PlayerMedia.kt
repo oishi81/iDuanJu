@@ -31,11 +31,16 @@ import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import app.iduanju.IdjApp
+import app.iduanju.core.cms.MacCMS
 import app.iduanju.core.hls.RoUdPng
 import app.iduanju.core.hongguo.HGNet
 import app.iduanju.core.hongguo.HGStreamKind
 import app.iduanju.core.hongguo.HGSubtitle
 import app.iduanju.core.util.NetGuard
+import app.iduanju.core.tvbox.TVBoxNet
+import app.iduanju.core.tvbox.TVBoxUrl
+import app.iduanju.tvbox.LanNetworkBinding
+import app.iduanju.tvbox.TVBoxMediaGuard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import okhttp3.ConnectionPool
@@ -93,12 +98,23 @@ internal object PlayerHttp {
         .connectTimeout(8, TimeUnit.SECONDS).readTimeout(12, TimeUnit.SECONDS).build()
     private val system = direct.newBuilder().proxySelector(LanDirectProxySelector).build()
     private fun guarded(c: OkHttpClient) = c.newBuilder().dns(PlayerLanGuard).addNetworkInterceptor(PlayerLanGuard).build()
+    private val system = direct.newBuilder().proxySelector(TVBoxNet.LAN_DIRECT_PROXY_SELECTOR).build()
+    private fun guarded(c: OkHttpClient) = c.newBuilder().dns(TVBoxMediaGuard).addNetworkInterceptor(TVBoxMediaGuard).build()
     private val guardedDirect by lazy { guarded(direct) }
     private val guardedSystem by lazy { guarded(system) }
     val client: OkHttpClient get() = if (HGNet.playerUsesSystemProxy) system else direct
     /** [lan] = false: never into the local network. */
     fun client(lan: Boolean, targetUrl: String? = null): OkHttpClient =
         if (lan) client else if (HGNet.playerUsesSystemProxy) guardedSystem else guardedDirect
+    /** [lan] = false: never into the local network (TVBox configs without that permission). */
+    fun client(lan: Boolean, targetUrl: String? = null): OkHttpClient {
+        val baseClient = if (lan) client else if (HGNet.playerUsesSystemProxy) guardedSystem else guardedDirect
+        if (lan && !targetUrl.isNullOrBlank() && TVBoxNet.isPrivateAddress(targetUrl) && !TVBoxNet.isLoopback(TVBoxUrl.host(targetUrl))) {
+            val sf = runCatching { LanNetworkBinding.socketFactory(IdjApp.instance, preferPhysical = false) }.getOrNull()
+            if (sf != null) return direct.newBuilder().socketFactory(sf).build()
+        }
+        return baseClient
+    }
     /** Same pool with a short overall limit (sniffing). */
     fun quick(lan: Boolean, ms: Long, targetUrl: String? = null): OkHttpClient =
         client(lan, targetUrl).newBuilder().callTimeout(ms, TimeUnit.MILLISECONDS).build()
@@ -129,6 +145,7 @@ internal object PlayerHttp {
             if (!start.startsWith("#EXTM3U")) throw IOException("不是播放列表")
         }
         val raw = readCapped(resp.body!!.byteStream(), MAX_PLAYLIST)
+        val raw = TVBoxNet.capped(resp.body!!.byteStream(), MAX_PLAYLIST)
         val decoded = if (isPng) RoUdPng.unwrap(raw, MAX_PLAYLIST) else raw
         val text = String(decoded, Charsets.UTF_8)
         if (!text.trimStart('\uFEFF', ' ', '\r', '\n', '\t').startsWith("#EXTM3U")) throw IOException("不是播放列表")
@@ -203,6 +220,7 @@ internal object MediaKinds {
         fun request(ranged: Boolean) = Request.Builder().url(url)
             .apply { if (ranged) header("Range", "bytes=0-1023") }
             .apply { if (headers.keys.none { it.equals("user-agent", true) }) header("User-Agent", PlayerHttp.DEFAULT_UA) }
+            .apply { if (headers.keys.none { it.equals("user-agent", true) }) header("User-Agent", MacCMS.UA) }
             .apply { PlayerHttp.safe(headers).forEach { (k, v) -> header(k, v) } }.build()
         val first = client.newCall(request(true)).execute()
         // Playlist scripts and some live servers refuse range requests outright.
@@ -279,6 +297,7 @@ internal object PlayerSources {
         // OkHttp (HTTP/2) like iOS URLSession: some CDNs behind Cloudflare 403 HttpURLConnection (HTTP/1.1 only).
         return OkHttpDataSource.Factory(PlayerHttp.client(lan, targetUrl))
             .setUserAgent(safe.entries.firstOrNull { it.key.equals("user-agent", true) }?.value ?: PlayerHttp.DEFAULT_UA)
+            .setUserAgent(safe.entries.firstOrNull { it.key.equals("user-agent", true) }?.value ?: MacCMS.UA)
             .setDefaultRequestProperties(safe.filterKeys { !it.equals("user-agent", true) })
     }
 

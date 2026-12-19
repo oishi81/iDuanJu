@@ -1,6 +1,8 @@
+use crate::maccms_tvbox::{cms_site_key, is_legacy_random_cms_key, normalize_maccms_api};
 use crate::models::{
-    AppSettings, FavoriteMedia, InstalledPlugin, MusicPlaylist, MusicPluginConfig, MusicTrack,
-    NasMusicConfig, NovelShelfEntry, PluginAccountProfile, PluginSubscription, WatchProgress, APP_VERSION,
+    AppSettings, FavoriteMedia, InstalledPlugin, LivePlaylistSource, MacCmsSite, MusicPlaylist,
+    MusicPluginConfig, MusicTrack, NasMusicConfig, NovelShelfEntry, PluginAccountProfile,
+    PluginSubscription, WatchProgress, APP_VERSION,
 };
 use crate::security::{is_safe_plugin_component, is_safe_plugin_entry, plugin_directory_name};
 use crate::sync::doc::{SyncDoc, Tombstones};
@@ -51,6 +53,10 @@ pub struct PersistedState {
     #[serde(default)]
     pub music_plugins: Vec<MusicPluginConfig>,
     #[serde(default)]
+    pub maccms_sites: Vec<MacCmsSite>,
+    #[serde(default)]
+    pub live_sources: Vec<LivePlaylistSource>,
+    #[serde(default)]
     pub history: Vec<WatchProgress>,
     #[serde(default)]
     pub favorites: Vec<FavoriteMedia>,
@@ -85,6 +91,8 @@ impl Default for PersistedState {
             plugins: Vec::new(),
             subscriptions: Vec::new(),
             music_plugins: Vec::new(),
+            maccms_sites: Vec::new(),
+            live_sources: Vec::new(),
             history: Vec::new(),
             favorites: Vec::new(),
             music_favorites: Vec::new(),
@@ -132,6 +140,7 @@ impl LibraryStore {
         };
         // Repair legacy/portable SIDs and clean up any pre-existing cross-platform sync duplicates
         // (watch history, favorites, music favorites, music plugins, telegram channels).
+        // (duplicate MacCMS sites, watch history, favorites, music favorites, music plugins, live sources).
         let cleaned = store.cleanup_duplicates();
         if existed && cleaned {
             let _ = store.save();
@@ -143,6 +152,7 @@ impl LibraryStore {
     /// Returns `true` if any item was removed or normalized.
     pub fn cleanup_duplicates(&mut self) -> bool {
         let mut changed = false;
+        let mut changed = !self.dedup_maccms_and_remap().is_empty();
         if self.normalize_and_dedup_history() {
             changed = true;
         }
@@ -156,6 +166,9 @@ impl LibraryStore {
             changed = true;
         }
         if self.dedup_music_plugins() {
+            changed = true;
+        }
+        if self.dedup_live_sources() {
             changed = true;
         }
         if self.dedup_tg_channels() {
@@ -174,6 +187,116 @@ impl LibraryStore {
             .tg_channels
             .retain(|c| seen.insert(c.username.to_ascii_lowercase()));
         self.state.tg_channels.len() != before
+    }
+
+    /// Deduplicates `maccms_sites` sharing the same normalized API URL (preferring mobile MD5 key
+    /// over legacy desktop `cms_<uuid>` keys), and remaps references in settings/history/favorites.
+    pub fn dedup_maccms_and_remap(&mut self) -> Vec<(String, String)> {
+        if self.state.maccms_sites.len() <= 1 {
+            return Vec::new();
+        }
+        let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut group_order: Vec<String> = Vec::new();
+        for (idx, site) in self.state.maccms_sites.iter().enumerate() {
+            let norm_api = normalize_maccms_api(&site.api);
+            let entry = groups.entry(norm_api.clone()).or_insert_with(|| {
+                group_order.push(norm_api);
+                Vec::new()
+            });
+            entry.push(idx);
+        }
+        let mut keep_indices: HashSet<usize> = HashSet::new();
+        let mut remaps: Vec<(String, String)> = Vec::new();
+        for norm_api in group_order {
+            let indices = &groups[&norm_api];
+            if indices.len() == 1 {
+                keep_indices.insert(indices[0]);
+                continue;
+            }
+            let expected_key = cms_site_key(&norm_api);
+            let winner_idx = *indices
+                .iter()
+                .max_by_key(|&&i| {
+                    let k = &self.state.maccms_sites[i].key;
+                    let rank = if *k == expected_key {
+                        2u8
+                    } else if !is_legacy_random_cms_key(k) {
+                        1u8
+                    } else {
+                        0u8
+                    };
+                    // Higher rank wins; ties keep earlier index.
+                    (rank, std::cmp::Reverse(i))
+                })
+                .unwrap();
+            keep_indices.insert(winner_idx);
+            let kept_key = self.state.maccms_sites[winner_idx].key.clone();
+            for &i in indices {
+                if i != winner_idx {
+                    let dropped_key = self.state.maccms_sites[i].key.clone();
+                    if dropped_key != kept_key {
+                        remaps.push((dropped_key, kept_key.clone()));
+                    }
+                }
+            }
+        }
+        if keep_indices.len() == self.state.maccms_sites.len() {
+            return Vec::new();
+        }
+        let mut kept = Vec::with_capacity(keep_indices.len());
+        for (idx, site) in self.state.maccms_sites.drain(..).enumerate() {
+            if keep_indices.contains(&idx) {
+                kept.push(site);
+            }
+        }
+        self.state.maccms_sites = kept;
+        if !remaps.is_empty() {
+            let remap_map: HashMap<&str, &str> = remaps
+                .iter()
+                .map(|(old, new)| (old.as_str(), new.as_str()))
+                .collect();
+            remap_string_list(&mut self.state.settings.home_source_order, &remap_map);
+            remap_string_list(&mut self.state.settings.hidden_home_sources, &remap_map);
+            remap_string_list(&mut self.state.settings.pinned_search_sources, &remap_map);
+            for (old, new) in &remaps {
+                if let Some(alias) = self.state.settings.home_aliases.remove(old) {
+                    self.state
+                        .settings
+                        .home_aliases
+                        .entry(new.clone())
+                        .or_insert(alias);
+                }
+            }
+            for folder in &mut self.state.settings.home_folders {
+                remap_string_list(&mut folder.source_keys, &remap_map);
+                if let Some(last) = &folder.last_active_key {
+                    if let Some(&new) = remap_map.get(last.as_str()) {
+                        folder.last_active_key = Some(new.to_string());
+                    }
+                }
+            }
+            for h in &mut self.state.history {
+                let (_, pid) = normalize_desktop_sid(&h.sid, &h.plugin_id);
+                if let Some(&new) = remap_map.get(pid.as_str()) {
+                    if let Some((_, vid)) = h.sid.strip_prefix("cms:").unwrap_or(&h.sid).split_once(':') {
+                        h.sid = format!("{new}:{vid}");
+                        h.plugin_id = new.to_string();
+                    }
+                }
+            }
+            for f in &mut self.state.favorites {
+                let (_, pid) = normalize_desktop_sid(&f.sid, &f.plugin_id);
+                if let Some(&new) = remap_map.get(pid.as_str()) {
+                    if let Some((_, vid)) = f.sid.strip_prefix("cms:").unwrap_or(&f.sid).split_once(':') {
+                        f.sid = format!("{new}:{vid}");
+                        f.plugin_id = new.to_string();
+                    }
+                }
+            }
+            self.normalize_and_dedup_history();
+            self.normalize_and_dedup_favorites();
+        }
+        remaps
     }
 
     pub fn normalize_and_dedup_history(&mut self) -> bool {
@@ -241,6 +364,23 @@ impl LibraryStore {
             }
         }
         self.state.music_plugins = out;
+        changed
+    }
+
+    fn dedup_live_sources(&mut self) -> bool {
+        let mut out: Vec<LivePlaylistSource> = Vec::with_capacity(self.state.live_sources.len());
+        let mut changed = false;
+        for src in self.state.live_sources.drain(..) {
+            if out
+                .iter()
+                .any(|l| l.id == src.id || (src.url.is_some() && l.url == src.url))
+            {
+                changed = true;
+            } else {
+                out.push(src);
+            }
+        }
+        self.state.live_sources = out;
         changed
     }
 
@@ -375,6 +515,7 @@ impl LibraryStore {
             })
             .collect();
         let mut cms_keys: HashSet<String> = HashSet::new();
+        let mut cms_keys: HashSet<String> = self.state.maccms_sites.iter().map(|s| s.key.clone()).collect();
         if let Some(arr) = remote
             .and_then(|r| r.get("portable"))
             .and_then(|p| p.get("cmsSites"))
@@ -567,6 +708,7 @@ impl LibraryStore {
                 }
                 pobj.insert("music".into(), music_obj);
                 pobj.insert("desktopMusicPlugins".into(), json!(self.state.music_plugins));
+                pobj.insert("desktopLiveSources".into(), json!(self.state.live_sources));
             }
             obj.insert("portable".into(), portable);
         }
@@ -1049,6 +1191,20 @@ impl LibraryStore {
                     }
                 }
             }
+            if let Some(arr) = portable.get("desktopLiveSources").and_then(|v| v.as_array()) {
+                for item in arr {
+                    if let Ok(src) = serde_json::from_value::<LivePlaylistSource>(item.clone()) {
+                        if !self
+                            .state
+                            .live_sources
+                            .iter()
+                            .any(|l| l.id == src.id || (src.url.is_some() && l.url == src.url))
+                        {
+                            self.state.live_sources.push(src);
+                        }
+                    }
+                }
+            }
         }
         // Novel shelf merge: identity (pluginId, bookId), newest read position wins.
         if let Some(arr) = archive
@@ -1132,6 +1288,7 @@ impl LibraryStore {
             "subscriptions": applied.get("pluginSubscriptions").copied().unwrap_or(0),
             "history": merged_history,
             "favorites": merged_favs,
+            "cmsSites": applied.get("cmsSites").copied().unwrap_or(0),
             "musicPlugins": merged_music,
             "novelShelf": merged_novels,
             "tgChannels": applied.get("tgChannels").copied().unwrap_or(0)
@@ -1679,6 +1836,18 @@ fn merge_favorite_media(existing: &mut FavoriteMedia, mut incoming: FavoriteMedi
             existing.cover = incoming.cover;
         }
     }
+}
+
+fn remap_string_list(list: &mut Vec<String>, remap: &HashMap<&str, &str>) {
+    let mut seen: HashSet<String> = HashSet::with_capacity(list.len());
+    let mut out: Vec<String> = Vec::with_capacity(list.len());
+    for item in list.drain(..) {
+        let mapped = remap.get(item.as_str()).map(|s| (*s).to_string()).unwrap_or(item);
+        if seen.insert(mapped.clone()) {
+            out.push(mapped);
+        }
+    }
+    *list = out;
 }
 
 fn same_music_plugin(a: &MusicPluginConfig, b: &MusicPluginConfig) -> bool {

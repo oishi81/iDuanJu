@@ -248,6 +248,7 @@ fun DoodleCrayonWave(
 /** Unified Yimeng hand-drawn double-pass crayon tab glyphs (1:1 with iOS `YMTabGlyph`). */
 enum class YMTabGlyph {
     HOME, DISCOVER, MUSIC, PROFILE, SEARCH;
+    HOME, TVBOX, DISCOVER, MUSIC, PROFILE, SEARCH;
 
     fun subpaths(s: Float): List<androidx.compose.ui.graphics.Path> = when (this) {
         HOME -> listOf(
@@ -263,6 +264,28 @@ enum class YMTabGlyph {
                 lineTo(0.22f * s, 0.86f * s)
                 lineTo(0.22f * s, 0.46f * s)
                 lineTo(0.12f * s, 0.46f * s)
+                close()
+            },
+        )
+        TVBOX -> listOf(
+            androidx.compose.ui.graphics.Path().apply {
+                moveTo(0.34f * s, 0.14f * s); lineTo(0.50f * s, 0.30f * s)
+            },
+            androidx.compose.ui.graphics.Path().apply {
+                moveTo(0.66f * s, 0.14f * s); lineTo(0.50f * s, 0.30f * s)
+            },
+            androidx.compose.ui.graphics.Path().apply {
+                addRoundRect(
+                    androidx.compose.ui.geometry.RoundRect(
+                        left = 0.14f * s, top = 0.30f * s, right = 0.86f * s, bottom = 0.84f * s,
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(0.14f * s, 0.14f * s),
+                    ),
+                )
+            },
+            androidx.compose.ui.graphics.Path().apply {
+                moveTo(0.44f * s, 0.47f * s)
+                lineTo(0.62f * s, 0.57f * s)
+                lineTo(0.44f * s, 0.67f * s)
                 close()
             },
         )

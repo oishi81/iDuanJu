@@ -206,6 +206,8 @@ pub struct PluginSubscription {
     pub entries: Vec<PluginSubscriptionEntry>,
     #[serde(default)]
     pub last_error: Option<String>,
+    #[serde(default)]
+    pub cms_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -965,6 +967,45 @@ pub struct LyricsResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct MacCmsSite {
+    pub key: String,
+    pub name: String,
+    pub api: String,
+    #[serde(default)]
+    pub adult: bool,
+    pub enabled: bool,
+    #[serde(default)]
+    pub origin: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TvChannel {
+    pub id: String,
+    pub group: String,
+    pub name: String,
+    pub url: String,
+    #[serde(default)]
+    pub logo: Option<String>,
+    #[serde(default)]
+    pub epg_id: Option<String>,
+    #[serde(default)]
+    pub latency_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LivePlaylistSource {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub url: Option<String>,
+    pub channels: Vec<TvChannel>,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WatchProgress {
     pub sid: String,
     pub plugin_id: String,
@@ -1036,6 +1077,10 @@ pub struct AppSettings {
     /// `"system"` | `"light"` | `"dark"` (empty string falls back to `dark_mode` for backward compatibility).
     #[serde(default)]
     pub theme_mode: String,
+    #[serde(default)]
+    pub enable_tvbox: bool,
+    #[serde(default)]
+    pub enable_maccms: bool,
     #[serde(default = "default_true")]
     pub enable_telegram: bool,
     #[serde(default)]
@@ -1198,6 +1243,8 @@ impl Default for AppSettings {
         Self {
             dark_mode: true,
             theme_mode: "dark".to_string(),
+            enable_tvbox: false,
+            enable_maccms: false,
             enable_telegram: true,
             show_adult: false,
             hardware_decode: true,

@@ -41,6 +41,7 @@ class _PluginsScreenState extends State<PluginsScreen> {
   String? _draftProxyMode;
   final _pluginSearchCtrl = TextEditingController();
   final _subSearchCtrl = TextEditingController();
+  final _cmsSearchCtrl = TextEditingController();
   int _subTab = 0; // 0: 片库与账号, 1: 插件与订阅, 2: 运行日志, 3: 设置与同步
   int _subTabDir = 1;
   String? _selectedLogPluginId;
@@ -55,9 +56,12 @@ class _PluginsScreenState extends State<PluginsScreen> {
 
   // Scheme B: Channel-Folded Plugin Workbench state
   int _pluginMode = 0; // 0: 频道工作台, 1: 订阅源
+  int _pluginMode = 0; // 0: 频道工作台, 1: 订阅源, 2: 采集站
   String _pluginSearch = '';
   String _pluginFilter = 'all'; // all | enabled | disabled | broken | login | adult
   String _subSearch = '';
+  String _cmsSearch = '';
+  String _cmsFilter = 'all'; // all | enabled | disabled | adult
   bool _batchMode = false;
   final Set<String> _selectedIds = {};
   final Set<String> _collapsedBuckets = {};
@@ -94,6 +98,7 @@ class _PluginsScreenState extends State<PluginsScreen> {
     _updateMirrorCtrl.dispose();
     _pluginSearchCtrl.dispose();
     _subSearchCtrl.dispose();
+    _cmsSearchCtrl.dispose();
     super.dispose();
   }
 
@@ -101,6 +106,7 @@ class _PluginsScreenState extends State<PluginsScreen> {
     final res = await FilePicker.platform.pickFiles(
       type: Platform.isMacOS ? FileType.any : FileType.custom,
       allowedExtensions: Platform.isMacOS ? null : ['idjplugin', 'idjbackup', 'json', 'js'],
+      allowedExtensions: Platform.isMacOS ? null : ['idjplugin', 'idjbackup', 'json', 'js', 'm3u', 'm3u8'],
     );
     final path = res?.files.single.path;
     if (path != null) await widget.ctrl.handleDroppedFile(path);

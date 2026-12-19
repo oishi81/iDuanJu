@@ -97,6 +97,7 @@ blocks: [
 约束：最多读取 80 个块；文本单块最多 12,000 字；图片和视频域名均须在 `permissions.media`（或 `http`）白名单内且受内容过滤与公网 DNS 防 SSRF 校验。单个块无效时 App 跳过该块，其余块正常渲染。
 
 ### 二级列表详情（可选，支持分页）
+### 二级列表详情（可选）
 
 App 点击任意卡片时会调用 `detail({ id, page, cursor? })`（首页加载默认 `page = 1`，向下滚动触发下一页时自动传入递增的 `page` 及上一页返回的 `nextCursor`），不会根据标题或封面猜测跳转类型。当 `detail()` 返回 `mode: "list"` 和有序 `items`（单页上限 **2000** 条，沿用 `category()` 的条目结构与内容过滤规则）时，App 显示可切换网格/列表的子作品视图并隐藏顶部「立即播放」按钮；点击子卡片继续走同一个 `detail()` 流程，可递归打开下一级列表、图文混排详情或普通视频详情。未返回 `mode: "list"` 或无有效条目时按普通详情页处理，旧插件（忽略 `page` 且不返回分页字段）完全兼容。
 
@@ -108,6 +109,7 @@ App 点击任意卡片时会调用 `detail({ id, page, cursor? })`（首页加�
 | `total` / `totalCount` | `number?` | 列表总作品数（可选；用于标题统计与「已加载 M / 共 N 部」角标显示） |
 | `nextPage` | `number?` | 可选显式下一页页码（默认 `page + 1`） |
 | `nextCursor` / `cursor` | `string?` | 可选游标令牌；非空时 App 请求下一页会原样通过 `cursor` 参数回传 |
+App 点击任意卡片时都会先调用 `detail({ id })`，不会根据标题或封面猜测跳转类型。当 `detail()` 返回 `mode: "list"` 和有序 `items`（最多 120 条，沿用 `category()` 的条目结构与内容过滤规则）时，App 显示单列子列表卡片，隐藏顶部「立即播放」按钮；点击子卡片继续走同一个 `detail()` 流程，可递归打开下一级列表、图文混排详情或普通视频详情。未返回 `mode: "list"` 或无有效条目时按普通详情页处理，旧插件完全不受影响。
 
 ```js
 async detail({ id, page = 1, cursor }) {
@@ -124,6 +126,14 @@ async detail({ id, page = 1, cursor }) {
     ]
   };
 }
+return {
+  title: '年度专题合集',
+  mode: 'list',
+  items: [
+    { id: '/item/101', title: '第一篇', cover: 'https://img.example.com/101.jpg', remarks: '图文' },
+    { id: '/item/102', title: '第二篇' }
+  ]
+};
 ```
 
 ## 4. 播放怎么描述（插件不碰播放器）

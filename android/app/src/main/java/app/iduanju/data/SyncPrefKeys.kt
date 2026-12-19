@@ -48,9 +48,12 @@ internal object SyncPrefKeys {
     private val portableOwnedKeys = mapOf(
         PREFS_IDJ to setOf(
             PluginStore.KEY, PluginStore.SUBS, TGStore.KEY, TGStore.RULES,
+            PluginStore.KEY, PluginStore.SUBS, CMSStore.KEY, TGStore.KEY, TGStore.RULES,
             "gate.adult", "stv.hls.adstrip", "adStrip",
             "stv.home.showChannels", "stv.home.showManga", "stv.home.showNovel", "stv.home.showMusic",
             "stv.home.sourceOrder", "stv.home.hiddenSources", "stv.home.folders",
+            "stv.home.showChannels", "stv.home.showManga", "stv.home.showNovel", "stv.home.showMusic", "stv.home.showTVBox",
+            "stv.sources.enableCMS", "stv.home.sourceOrder", "stv.home.hiddenSources", "stv.home.folders",
             "stv.home.sourceAliases", "stv.search.pinnedSources",
             SettingsStore.KEY_BOTTOM_TAB_ORDER, SettingsStore.KEY_BOTTOM_TAB_LABELS,
         ),

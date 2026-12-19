@@ -49,6 +49,7 @@ fun TvDiscoverScreen(vm: TvDiscoverState = viewModel()) {
     val navigate = LocalTvNavigate.current
     val app = IdjApp.instance
     val sources = remember(app.plugins.plugins.toList(), app.settings.adultUnlocked) { TvSourceRepo.enabled() }
+    val sources = remember(app.plugins.plugins.toList(), app.cms.adultUnlocked) { TvSourceRepo.enabled() }
     val open: (String) -> Unit = { navigate(Routes.detail(it)) }
     TvPage(routeKey = TvRoutes.DISCOVER, initialFocus = { discoverTabKey(vm.mode) }) {
         DiscoverLoaders(vm, sources)

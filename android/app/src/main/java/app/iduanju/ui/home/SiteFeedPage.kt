@@ -30,6 +30,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.iduanju.IdjApp
+import app.iduanju.core.cms.CMSSite
+import app.iduanju.core.cms.MacCMS
 import app.iduanju.core.hongguo.HGSeries
 import app.iduanju.ui.components.*
 import app.iduanju.ui.theme.IdjThemeColors
@@ -56,6 +58,23 @@ private object FeedGridCache {
     val buckets = java.util.concurrent.ConcurrentHashMap<String, Bucket>()
 
     fun bucket(key: String, cat: String): Bucket = buckets.computeIfAbsent("$key|$cat") { Bucket() }
+}
+
+/** iOS HomeFeedPage for `.site(cms)`. */
+@Composable
+fun SiteFeedPage(site: CMSSite, onOpen: (String) -> Unit, isPrimary: Boolean = false) {
+    LaunchedEffect(site.key) {
+        if (site.categories.isEmpty()) {
+            val categories = withContext(Dispatchers.IO) { runCatching { MacCMS.fetchCategories(site.api) }.getOrNull() }
+            if (!categories.isNullOrEmpty()) IdjApp.instance.cms.cacheCategories(site.key, categories)
+        }
+    }
+    val cats = remember(site.categories) { listOf("" to "最新") + site.categories.map { it.id to it.name } }
+    FeedGrid("cms:" + site.key, cats, { cat, page ->
+        val o = MacCMS.fetch(site.api, buildMap { put("ac", "detail"); put("pg", page.toString()); if (cat.isNotEmpty()) put("t", cat) })
+        if (cat.isEmpty() && page == 1) MacCMS.parseCategories(o).takeIf { it.isNotEmpty() }?.let { IdjApp.instance.cms.cacheCategories(site.key, it) }
+        MacCMS.page(o, site.key, page)
+    }, onOpen, isPrimary = isPrimary, showHero = !site.adult)
 }
 
 /** iOS HomeFeedPage for `.site(plugin)` (JSVideoProvider): 推荐 + the categories `home()` returned. */
@@ -182,6 +201,7 @@ fun FeedGrid(key: String, cats: List<Pair<String, String>>, load: (String, Int) 
                         loading || !bucket.loaded -> items(cols * 3, key = { "skeleton$it" }, contentType = { "skeleton" }) { PosterSkeleton() }
                         else -> item("state", full, "state") {
                             EmptyState("该分类暂无内容", note = "当前分类暂未返回片源，请尝试切换其他具体分类。", icon = Icons.Rounded.VideoLibrary)
+                            EmptyState("该分类暂无内容", note = "部分采集站的父分类不直接提供资源，请选择动作片、国产剧等具体分类。", icon = Icons.Rounded.VideoLibrary)
                         }
                     }
                 } else item("footer", full, "footer") {

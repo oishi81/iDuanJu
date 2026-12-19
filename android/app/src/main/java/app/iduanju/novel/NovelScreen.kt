@@ -64,6 +64,7 @@ private fun withPluginNovelSources(parsed: List<NovelSource>): List<NovelSource>
     val injected = runCatching {
         app.iduanju.IdjApp.instance.plugins
             .novelPlugins(app.iduanju.IdjApp.instance.settings.adultUnlocked)
+            .novelPlugins(app.iduanju.IdjApp.instance.cms.adultUnlocked)
             .map { NovelSource(app.iduanju.core.plugin.PluginNovelBridge.sourceJson(it.id, it.name)) }
     }.getOrDefault(emptyList())
     return base + injected
@@ -90,6 +91,7 @@ fun NovelScreen(
     var shelfRevision by remember { mutableIntStateOf(0) }
     val pluginStore = app.iduanju.IdjApp.instance.plugins
     val adultUnlocked = app.iduanju.IdjApp.instance.settings.adultUnlocked
+    val adultUnlocked = app.iduanju.IdjApp.instance.cms.adultUnlocked
     val pluginNovelSig = pluginStore.plugins
         .filter { it.type == "novel" }
         .map { "${it.id}:${it.name}:${it.enabled}:${it.adult}" }

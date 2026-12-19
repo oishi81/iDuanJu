@@ -5,6 +5,7 @@ pub mod crypto_host;
 pub mod hls_ad_filter;
 pub mod html_host;
 pub mod library;
+pub mod maccms_tvbox;
 pub mod models;
 pub mod music_runtime;
 pub mod net_proxy;
@@ -657,8 +658,73 @@ mod tests {
 
     #[test]
     fn test_musicfree_sandbox() {
+    fn test_m3u_and_musicfree_sandbox() {
+        let m3u = "#EXTM3U\n#EXTINF:-1 group-title=\"央视\" tvg-logo=\"https://a/1.png\",CCTV-4K\nhttps://live.example.com/cctv4k.m3u8\n";
+        let chs = maccms_tvbox::parse_m3u(m3u);
+        assert_eq!(chs.len(), 1);
+        assert_eq!(chs[0].group, "央视");
+        assert_eq!(chs[0].name, "CCTV-4K");
+
+        // Xiuguo multi-repo `pingtai` JSON with relative addresses
+        let pingtai = r#"{
+            "pingtai": [
+                {"address": "jsonkawayi.txt", "xinimg": "http://cdn.example/k.jpg", "Number": "89", "title": "卡哇伊"},
+                {"address": "jsonkawayi.txt", "Number": "10", "title": "重复"},
+                {"address": "https://other.example/live.txt", "Number": 0, "title": "外部源"}
+            ]
+        }"#;
+        let (sites, lives) =
+            maccms_tvbox::parse_tvbox_json_with_base(pingtai, Some("http://api.hclyz.com:81/mf/json.txt"))
+                .unwrap();
+        assert!(sites.is_empty());
+        assert_eq!(lives.len(), 2);
+        assert_eq!(lives[0].0, "卡哇伊 (89)");
+        assert_eq!(lives[0].1, "http://api.hclyz.com:81/mf/jsonkawayi.txt");
+        assert_eq!(lives[1].0, "外部源");
+        assert_eq!(lives[1].1, "https://other.example/live.txt");
+
+        // Xiuguo `zhubo` JSON + TVBox TXT `#genre#` live channel parsing
+        let zhubo = r#"{"zhubo":[{"address":"http://live.example/a.flv#http://live.example/b.flv","img":"https://img.example/1.jpg","title":"熙熙儿"}]}"#;
+        let zchs = maccms_tvbox::parse_live_channels(zhubo);
+        assert_eq!(zchs.len(), 1);
+        assert_eq!(zchs[0].name, "熙熙儿");
+        assert_eq!(zchs[0].url, "http://live.example/a.flv");
+        assert_eq!(zchs[0].logo.as_deref(), Some("https://img.example/1.jpg"));
+
+        let txt_live = "央视_pw,#genre#\nCCTV1,http://a.example/1.m3u8$线路1#http://a.example/2.m3u8\n";
+        let tchs = maccms_tvbox::parse_live_channels(txt_live);
+        assert_eq!(tchs.len(), 1);
+        assert_eq!(tchs[0].group, "央视");
+        assert_eq!(tchs[0].name, "CCTV1");
+        assert_eq!(tchs[0].url, "http://a.example/1.m3u8");
+
+        let depot = maccms_tvbox::extract_tvbox_depot_urls(
+            r#"{"urls":[{"name":"子仓","url":"sub/a.json"}]}"#,
+            Some("https://tv.example/dir/depot.json"),
+        );
+        assert_eq!(
+            depot,
+            vec![(
+                "子仓".to_string(),
+                "https://tv.example/dir/sub/a.json".to_string()
+            )]
+        );
+
         let tmp = std::env::temp_dir().join(format!("idj_mf_{}", uuid::Uuid::new_v4().simple()));
         let eng = CoreEngine::init(tmp.clone()).unwrap();
+        let imp_zhubo = eng.invoke(
+            "tvbox.import_json",
+            json!({ "content": zhubo, "name": "秀果测试" }),
+        );
+        assert!(imp_zhubo.ok, "zhubo import failed: {:?}", imp_zhubo.error);
+        assert_eq!(imp_zhubo.data.unwrap()["addedLives"], json!(1));
+        let snap_live = eng.invoke("library.snapshot", json!({})).data.unwrap()["liveSources"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(snap_live.len(), 1);
+        assert_eq!(snap_live[0]["name"], "秀果测试");
+        assert_eq!(snap_live[0]["channels"].as_array().unwrap().len(), 1);
         let mf_js = r#"
             module.exports = {
               platform: "测试音乐源",
@@ -892,6 +958,7 @@ mod tests {
                         };
                       },
                       async detail({ id, page = 1, cursor }) {
+                      async detail({ id }) {
                         if (id === 'col1') {
                           if (page === 1) {
                             const items = [];
@@ -915,6 +982,9 @@ mod tests {
                             hasMore: false,
                             items: [
                               { id: `p151_${cursor || 'none'}`, title: '第二页条目' }
+                              { id: 'p1', title: '子条目一', cover: 'https://example.com/c.jpg' },
+                              { id: 'p1', title: '子条目一重复' },
+                              { id: 'p2', title: '子条目二' }
                             ]
                           };
                         }
@@ -982,6 +1052,11 @@ mod tests {
             150,
             "must keep >120 unique items and dedupe duplicates"
         );
+        let nested = list_detail.data.unwrap()["nestedItems"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(nested.len(), 2, "duplicate nested items must be deduped");
         assert_eq!(nested[0]["id"], "p1");
         assert_eq!(nested[149]["id"], "p150");
         assert_eq!(list_data["nestedHasMore"], true);
@@ -1001,6 +1076,7 @@ mod tests {
         assert_eq!(p2_nested[0]["id"], "p151_cur_p2");
         assert_eq!(p2_data["nestedHasMore"], false);
         assert_eq!(p2_data["nestedTotal"], 281);
+        assert_eq!(nested[1]["id"], "p2");
 
         let _ = std::fs::remove_dir_all(tmp);
     }

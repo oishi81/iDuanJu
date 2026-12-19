@@ -216,6 +216,7 @@ class PluginSubscription {
   final int pluginCount;
   final List<PluginSubscriptionEntry> entries;
   final String? lastError;
+  final int cmsCount;
 
   const PluginSubscription({
     required this.url,
@@ -224,6 +225,7 @@ class PluginSubscription {
     required this.pluginCount,
     this.entries = const [],
     this.lastError,
+    this.cmsCount = 0,
   });
 
   bool get hasError => (lastError ?? '').trim().isNotEmpty;
@@ -240,6 +242,7 @@ class PluginSubscription {
     lastError: (j['lastError'] as String?)?.trim().isNotEmpty == true
         ? (j['lastError'] as String).trim()
         : null,
+    cmsCount: (j['cmsCount'] as num?)?.toInt() ?? 0,
   );
 }
 
@@ -1324,6 +1327,75 @@ class MusicPlaylist {
   }
 }
 
+class MacCmsSite {
+  final String key;
+  final String name;
+  final String api;
+  final bool adult;
+  final bool enabled;
+
+  const MacCmsSite({
+    required this.key,
+    required this.name,
+    required this.api,
+    this.adult = false,
+    required this.enabled,
+  });
+
+  factory MacCmsSite.fromJson(Map<String, dynamic> j) => MacCmsSite(
+    key: (j['key'] ?? '').toString(),
+    name: (j['name'] ?? '').toString(),
+    api: (j['api'] ?? '').toString(),
+    adult: j['adult'] == true,
+    enabled: j['enabled'] != false,
+  );
+}
+
+class TvChannel {
+  final String id;
+  final String group;
+  final String name;
+  final String url;
+  final String? logo;
+  final int? latencyMs;
+
+  const TvChannel({
+    required this.id,
+    required this.group,
+    required this.name,
+    required this.url,
+    this.logo,
+    this.latencyMs,
+  });
+
+  factory TvChannel.fromJson(Map<String, dynamic> j) => TvChannel(
+    id: (j['id'] ?? '').toString(),
+    group: (j['group'] ?? '默认频道').toString(),
+    name: (j['name'] ?? '').toString(),
+    url: (j['url'] ?? '').toString(),
+    logo: j['logo']?.toString(),
+    latencyMs: (j['latencyMs'] as num?)?.toInt(),
+  );
+}
+
+class LivePlaylistSource {
+  final String id;
+  final String name;
+  final String? url;
+  final List<TvChannel> channels;
+
+  const LivePlaylistSource({required this.id, required this.name, this.url, required this.channels});
+
+  factory LivePlaylistSource.fromJson(Map<String, dynamic> j) => LivePlaylistSource(
+    id: (j['id'] ?? '').toString(),
+    name: (j['name'] ?? '').toString(),
+    url: j['url']?.toString(),
+    channels: ((j['channels'] as List?) ?? const [])
+        .map((e) => TvChannel.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList(),
+  );
+}
+
 class WatchProgress {
   final String sid;
   final String pluginId;
@@ -1515,6 +1587,8 @@ String danmakuSpeedLabel(double speed) {
 class AppSettings {
   final bool darkMode;
   final String themeMode; // 'system' | 'light' | 'dark'
+  final bool enableTvbox;
+  final bool enableMaccms;
   final bool enableTelegram;
   final bool showAdult;
   final bool hardwareDecode;
@@ -1567,6 +1641,8 @@ class AppSettings {
   const AppSettings({
     this.darkMode = true,
     this.themeMode = 'dark',
+    this.enableTvbox = false,
+    this.enableMaccms = false,
     this.enableTelegram = true,
     this.showAdult = false,
     this.hardwareDecode = true,
@@ -1627,6 +1703,8 @@ class AppSettings {
   AppSettings copyWith({
     bool? darkMode,
     String? themeMode,
+    bool? enableTvbox,
+    bool? enableMaccms,
     bool? enableTelegram,
     bool? showAdult,
     bool? hardwareDecode,
@@ -1679,6 +1757,8 @@ class AppSettings {
   }) => AppSettings(
     darkMode: darkMode ?? this.darkMode,
     themeMode: themeMode ?? this.themeMode,
+    enableTvbox: enableTvbox ?? this.enableTvbox,
+    enableMaccms: enableMaccms ?? this.enableMaccms,
     enableTelegram: enableTelegram ?? this.enableTelegram,
     showAdult: showAdult ?? this.showAdult,
     hardwareDecode: hardwareDecode ?? this.hardwareDecode,
@@ -1732,6 +1812,8 @@ class AppSettings {
   Map<String, dynamic> toJson() => {
     'darkMode': darkMode,
     'themeMode': themeMode,
+    'enableTvbox': enableTvbox,
+    'enableMaccms': enableMaccms,
     'enableTelegram': enableTelegram,
     'showAdult': showAdult,
     'hardwareDecode': hardwareDecode,
@@ -1805,6 +1887,8 @@ class AppSettings {
     return AppSettings(
       darkMode: resolvedMode == 'light' ? false : (resolvedMode == 'dark' ? true : dark),
       themeMode: resolvedMode,
+      enableTvbox: j['enableTvbox'] == true,
+      enableMaccms: j['enableMaccms'] == true,
       enableTelegram: j['enableTelegram'] != false,
       showAdult: j['showAdult'] == true,
       hardwareDecode: j['hardwareDecode'] != false,

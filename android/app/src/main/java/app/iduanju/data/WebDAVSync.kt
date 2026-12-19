@@ -34,6 +34,7 @@ import javax.crypto.spec.GCMParameterSpec
  *
  * Syncs `sync.idjbackup` (cross-platform iOS <-> Android smart-merge snapshot) containing watch progress,
  * favorites, installed plugins + scripts/storage, subscriptions, Legado sources,
+ * favorites, installed plugins + scripts/storage, subscriptions, MacCMS sites, TVBox configs, Legado sources,
  * novels & manga. Credentials stay in private prefs (password encrypted via Android Keystore) and are never exported.
  */
 class WebDAVSync(private val ctx: Context) {

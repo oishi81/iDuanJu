@@ -1,6 +1,7 @@
 package app.iduanju.ui.tv.source
 
 import app.iduanju.core.hongguo.VideoCategory
+import app.iduanju.core.cms.CMSCategory
 import app.iduanju.core.hongguo.HGActorRankPage
 import app.iduanju.core.hongguo.HGPage
 import app.iduanju.core.hongguo.HGPanel
@@ -22,6 +23,7 @@ abstract class TvSource(val id: String, val name: String) {
     abstract val boards: List<TvBoard>
     /** 全部分类（首页子榜 Chip、找剧的片源 / 子榜行）。 */
     abstract val categories: List<VideoCategory>
+    abstract val categories: List<CMSCategory>
     open suspend fun loadBoards(): List<TvBoard> = boards
     open val supportsSearch: Boolean = true
     open val supportsActorRank: Boolean = false
@@ -46,8 +48,10 @@ class PluginTvSource(private val installed: app.iduanju.plugin.PluginStore.Insta
     private fun plugin(): PluginVideo = IdjApp.instance.plugins.video(installed.id)
 
     override val categories: List<VideoCategory> get() = runCatching { plugin().categories }.getOrDefault(emptyList())
+    override val categories: List<CMSCategory> get() = runCatching { plugin().categories }.getOrDefault(emptyList())
 
     private fun boardsOf(cats: List<VideoCategory>): List<TvBoard> =
+    private fun boardsOf(cats: List<CMSCategory>): List<TvBoard> =
         cats.filter { it.isRank }.ifEmpty { cats }.map { TvBoard(it.id, it.name) }
 
     override val boards: List<TvBoard> get() = boardsOf(categories)
@@ -106,6 +110,7 @@ object TvSourceRepo {
 
     fun enabled(): List<TvSource> {
         val real = IdjApp.instance.plugins.videoPlugins(IdjApp.instance.settings.adultUnlocked)
+        val real = IdjApp.instance.plugins.videoPlugins(IdjApp.instance.cms.adultUnlocked)
             .map { PluginTvSource(it) }
         return real.ifEmpty { fixtureLoader?.invoke().orEmpty() }
     }

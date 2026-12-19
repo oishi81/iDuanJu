@@ -1,8 +1,9 @@
 use super::helpers::{opt_str_field, str_field, str_vec};
 use super::CoreEngine;
+use crate::maccms_tvbox::{cms_site_key, normalize_maccms_api};
 use crate::models::{
-    InstalledPlugin, MediaItem, PluginArchive, PluginManifest, PluginSubscription, PluginSubscriptionEntry,
-    PluginType,
+    InstalledPlugin, MacCmsSite, MediaItem, PluginArchive, PluginManifest, PluginSubscription,
+    PluginSubscriptionEntry, PluginType,
 };
 use crate::plugin_runtime::{cookie_header_for_url, load_plugin_cookies};
 use crate::proxy::{cover_pipeline_required, ProxyTicket};
@@ -429,8 +430,10 @@ impl CoreEngine {
                 serde_json::to_string(&archive).map_err(|e| ("E_INTERNAL".into(), e.to_string()))?;
             return self.install_plugin_archive_text(&arch_text, Some(url_str.to_string()));
         }
-        // Case 3: Subscription JSON `{ name, plugins: [...] }`
-        if val.get("plugins").and_then(|v| v.as_array()).is_some() {
+        // Case 3: Subscription JSON `{ name, plugins: [...], cms: [...] }`
+        if val.get("plugins").and_then(|v| v.as_array()).is_some()
+            || val.get("cms").and_then(|v| v.as_array()).is_some()
+        {
             let sub_name = val
                 .get("name")
                 .and_then(|v| v.as_str())
@@ -453,6 +456,46 @@ impl CoreEngine {
                     }
                 }
             }
+            let mut cms_added = 0usize;
+            if let Some(cms_arr) = val.get("cms").and_then(|v| v.as_array()) {
+                let mut s = self.store.write();
+                let allow_insecure = s.state.settings.allow_insecure_plugin_urls;
+                for c in cms_arr {
+                    let api = normalize_maccms_api(&str_field(c.get("api")));
+                    let Ok(u) = Url::parse(&api) else { continue };
+                    if !allow_insecure && is_blocked_private_host(u.host_str().unwrap_or("")) {
+                        continue;
+                    }
+                    let raw_key = str_field(c.get("key"));
+                    let key = if raw_key.is_empty() {
+                        cms_site_key(&api)
+                    } else {
+                        raw_key
+                    };
+                    if s.state
+                        .maccms_sites
+                        .iter()
+                        .any(|x| x.key == key || normalize_maccms_api(&x.api) == api)
+                    {
+                        continue;
+                    }
+                    let name = str_field(c.get("name"));
+                    s.state.maccms_sites.push(MacCmsSite {
+                        key,
+                        name: if name.is_empty() {
+                            u.host_str().unwrap_or("采集站").to_string()
+                        } else {
+                            name
+                        },
+                        api,
+                        adult: c.get("adult").and_then(|v| v.as_bool()).unwrap_or(false),
+                        enabled: true,
+                        origin: Some(sub_name.clone()),
+                    });
+                    cms_added += 1;
+                }
+                let _ = s.save();
+            }
             let sub = PluginSubscription {
                 url: url_str.to_string(),
                 name: sub_name,
@@ -460,6 +503,7 @@ impl CoreEngine {
                 plugin_count: entries.len(),
                 entries,
                 last_error: None,
+                cms_count: cms_added,
             };
             {
                 let mut s = self.store.write();
@@ -539,6 +583,7 @@ impl CoreEngine {
                     plugin_count: entries.len(),
                     entries: entries.clone(),
                     last_error: None,
+                    cms_count: 0,
                 });
             }
             let _ = s.save();

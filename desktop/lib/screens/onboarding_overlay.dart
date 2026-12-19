@@ -193,6 +193,7 @@ class _OnboardingOverlayState extends State<OnboardingOverlay> {
   Widget _buildStepWelcome(IdjColors c) {
     final cards = [
       (Icons.extension_outlined, '零内置纯净空壳', '不内置任何第三方内容源，支持 .idjplugin 沙箱插件、订阅源与 MusicFree 自由扩展。'),
+      (Icons.extension_outlined, '零内置纯净空壳', '不内置任何第三方内容源，支持 .idjplugin 沙箱插件、订阅源、MusicFree、M3U 与采集站自由扩展。'),
       (Icons.sync_rounded, '与手机端 100% 互通', '直接导入 iOS / Android 导出的 .idjbackup 备份或配置 WebDAV，无缝同步片源、历史、收藏与 NAS。'),
       (Icons.picture_in_picture_alt_rounded, '9:16 竖屏小窗 & 预缓冲', '置顶摸鱼小窗、滚轮切集、全局默认倍速与弹幕设置，后台提前预载后续剧集实现零等待切集。'),
       (Icons.headphones_rounded, '译梦音乐 & 四协议 NAS', '聚合音源 + Navidrome / Emby / Jellyfin / 飞牛音乐，同步歌词、7 段 EQ 与可折叠拖动迷你条。'),
@@ -259,6 +260,7 @@ class _OnboardingOverlayState extends State<OnboardingOverlay> {
 
   Widget _buildStepImport(IdjColors c, AppController ctrl) {
     final totalInstalled = ctrl.plugins.length + ctrl.musicPlugins.length;
+    final totalInstalled = ctrl.plugins.length + ctrl.musicPlugins.length + ctrl.maccmsSites.length;
     return Column(
       key: const ValueKey('step1'),
       crossAxisAlignment: CrossAxisAlignment.start,

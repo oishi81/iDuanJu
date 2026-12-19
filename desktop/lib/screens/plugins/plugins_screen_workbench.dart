@@ -84,6 +84,8 @@ extension _PluginsScreenWorkbenchExt on _PluginsScreenState {
 
   Widget _buildPluginsAndSubscriptions(IdjColors c, AppController ctrl) {
     final activeMode = _pluginMode == 1 ? 1 : 0;
+    final showCmsTab = ctrl.settings.enableMaccms || ctrl.maccmsSites.isNotEmpty;
+    final activeMode = (!showCmsTab && _pluginMode == 2) ? 0 : _pluginMode;
 
     final totalPlugins = ctrl.plugins.length;
     final enabledPlugins = ctrl.plugins.where((p) => p.enabled).length;
@@ -190,6 +192,20 @@ extension _PluginsScreenWorkbenchExt on _PluginsScreenState {
                           });
                         },
                       ),
+                      if (showCmsTab)
+                        _buildModePill(
+                          c,
+                          '采集站',
+                          count: ctrl.maccmsSites.length,
+                          active: activeMode == 2,
+                          onTap: () {
+                            _rebuild(() {
+                              _pluginMode = 2;
+                              _batchMode = false;
+                              _selectedIds.clear();
+                            });
+                          },
+                        ),
                     ],
                   ),
                 ),
@@ -249,6 +265,16 @@ extension _PluginsScreenWorkbenchExt on _PluginsScreenState {
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   onPressed: () => _openAddPluginModal(initialTab: 1),
                 ),
+                if (activeMode == 2 || (ctrl.settings.enableMaccms && activeMode != 1)) ...[
+                  const SizedBox(width: 8),
+                  YMAsyncButton(
+                    label: '添加采集站',
+                    icon: Icons.dns_rounded,
+                    height: 32,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    onPressed: () => _openAddPluginModal(initialTab: 2),
+                  ),
+                ],
               ],
             ),
 
@@ -283,6 +309,7 @@ extension _PluginsScreenWorkbenchExt on _PluginsScreenState {
             Expanded(
               child: switch (activeMode) {
                 1 => _buildSubscriptionsMode(c, ctrl),
+                2 => _buildMacCmsMode(c, ctrl),
                 _ => _buildChannelWorkbenchMode(c, ctrl),
               },
             ),

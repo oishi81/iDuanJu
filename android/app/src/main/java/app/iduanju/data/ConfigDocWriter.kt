@@ -26,6 +26,7 @@ internal object ConfigDocWriter {
         writeScalars(portable, portableValues, ConfigSyncNames.PORTABLE_SCALARS)
         writeMusicScalars(portable, portableValues)
         writeNative(remoteRoot, merged, bundledPluginIds)
+        writeTvbox(remoteRoot, merged)
         writeLegado(remoteRoot, merged)
         remoteRoot.optJSONObject(ConfigSyncNames.PLUGIN_FILES)?.let { files -> bundledPluginIds.forEach { files.remove(it) } }
         putTombstones(remoteRoot, merged.tombstones)
@@ -128,6 +129,15 @@ internal object ConfigDocWriter {
             if (entry.optString(PLUGIN_ID_FIELD) !in bundledPluginIds) kept.put(entry)
         }
         return if (kept.length() > 0) ArchiveCodec.stringEntry(kept.toString()) else null
+    }
+
+    /** TVBox：只有云端带了状态文件才会在恢复时合并，这时把配置、仓库和当前配置写回。 */
+    private fun writeTvbox(root: JSONObject, merged: SyncDocument) {
+        val state = ArchiveCodec.decodeTvboxState(root) ?: return
+        state.put(ConfigSyncNames.TVBOX_REPOS_FIELD, toArray(merged.collections[ConfigSyncNames.TVBOX_REPOS.name]))
+        state.put(ConfigSyncNames.TVBOX_DEPOTS_FIELD, toArray(merged.collections[ConfigSyncNames.TVBOX_DEPOTS.name]))
+        writeScalars(state, merged.groups[ConfigSyncNames.GROUP_TVBOX]?.values.orEmpty(), ConfigSyncNames.TVBOX_SCALARS)
+        root.optJSONObject(ConfigSyncNames.TVBOX_FILES)?.put(ConfigSyncNames.TVBOX_STATE, ArchiveCodec.encodeText(state.toString()))
     }
 
     private fun writeLegado(root: JSONObject, merged: SyncDocument) {

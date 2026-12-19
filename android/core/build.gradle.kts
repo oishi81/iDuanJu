@@ -12,11 +12,15 @@ dependencies {
     testImplementation("net.sf.kxml:kxml2:2.3.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    // Runs shared/tvbox/js (the QuickJS bootstrap and its libraries) on the JVM; test scope only.
+    testImplementation("org.graalvm.polyglot:polyglot:24.1.1")
+    testRuntimeOnly("org.graalvm.js:js-language:24.1.1") // interpreter only, no native runtime
 }
 tasks.test {
     // live network tests only when -Plive is passed
     systemProperty("idj.live", project.findProperty("live")?.toString() ?: "")
     systemProperty("idj.probe", project.findProperty("probe")?.toString() ?: "")
+    project.findProperty("cmsApi")?.let { systemProperty("idj.cmsApi", it.toString()) }
     testLogging { showStandardStreams = true }
     project.findProperty("hgDevice")?.let { systemProperty("idj.hgDevice", it.toString()) }
     project.findProperty("bindLocal")?.let { systemProperty("idj.bindLocal", it.toString()) }
@@ -24,3 +28,4 @@ tasks.test {
 }
 
 sourceSets.test { resources.srcDirs("../../shared/legado-port") }
+sourceSets.test { resources.srcDirs("../../shared/legado-port", "../../shared/tvbox") }

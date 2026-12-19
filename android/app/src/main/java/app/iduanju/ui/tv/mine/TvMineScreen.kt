@@ -98,6 +98,7 @@ fun TvMineScreen() {
             MineWorkbenchHeader(
                 subTab = subTab,
                 pluginCount = idj.plugins.plugins.count { idj.settings.adultUnlocked || !it.adult },
+                pluginCount = idj.plugins.plugins.count { idj.cms.adultUnlocked || !it.adult },
                 onSelect = { subTab = it },
             )
 
@@ -194,6 +195,7 @@ private fun PluginsSummaryTab(actions: MineActions) {
     val app = IdjApp.instance
     val store = app.plugins
     val adult = app.settings.adultUnlocked
+    val adult = app.cms.adultUnlocked
     val visiblePlugins = store.plugins.filter { adult || !it.adult }
     val enabledCount = visiblePlugins.count { it.enabled }
     val adultPluginCount = store.plugins.count { it.adult }
@@ -230,6 +232,7 @@ private fun PluginsSummaryTab(actions: MineActions) {
             onClick = {
                 if (adult) {
                     app.settings.adultUnlocked = false
+                    app.cms.adultUnlocked = false
                     toast.show("已隐藏成人片源")
                 } else {
                     host.confirm(
@@ -238,6 +241,7 @@ private fun PluginsSummaryTab(actions: MineActions) {
                         confirmLabel = "确认已满 18 岁",
                     ) {
                         app.settings.adultUnlocked = true
+                        app.cms.adultUnlocked = true
                         toast.show("已开启成人片源")
                     }
                 }

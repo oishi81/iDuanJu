@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
+import app.iduanju.core.cms.CMSSite
 import app.iduanju.plugin.PluginStore
 import app.iduanju.ui.home.BoardSpec
 import app.iduanju.ui.home.HomeFeedState
@@ -108,6 +109,7 @@ private fun pageOf(ref: HomePageRef, feed: HomeFeedState): TvHomePage? {
     if (ref.key in SKIPPED_SOURCES) return null
     val target = ref.target
     return when (target) {
+        is CMSSite -> TvHomePage(ref.key, ref.label, emptyList(), ref = ref, isUnsupported = true)
         is PluginStore.Installed -> {
             val tabs = tabsOf(ref, feed)
             val categories = app.iduanju.ui.home.PluginEditorialCache.categories[target.id]

@@ -26,6 +26,7 @@ mod tests {
     fn patch_only_touches_given_fields() {
         let current = AppSettings {
             show_adult: true,
+            enable_tvbox: true,
             home_source_order: vec!["a".into()],
             ..Default::default()
         };
@@ -33,6 +34,7 @@ mod tests {
         assert!(!next.dark_mode);
         assert!((next.music_volume - 0.4).abs() < 1e-6);
         assert!(next.show_adult, "未传的字段保持不变");
+        assert!(next.enable_tvbox, "未传的字段保持不变");
         assert_eq!(next.home_source_order, vec!["a".to_string()]);
     }
 

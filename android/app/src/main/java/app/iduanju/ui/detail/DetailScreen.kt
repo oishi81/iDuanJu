@@ -182,6 +182,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onPlay: (String, Int) -> 
     }
 
     val availableSwitchSources = remember(activeSid, ia.plugins.plugins.toList(), ia.settings.adultUnlocked) {
+    val availableSwitchSources = remember(activeSid, ia.plugins.plugins.toList(), ia.cms.sites.toList(), ia.cms.adultUnlocked, ia.tvbox.activeRepo) {
         collectSwitchableSources(ia, activeSid)
     }
     val canSwitchSource = availableSwitchSources.isNotEmpty() && d?.isLive != true
@@ -288,9 +289,11 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onPlay: (String, Int) -> 
     val live = d?.isLive == true
     val resumeEp = resume?.let { r -> eps.firstOrNull { it.ep == r.episodeNumber } ?: eps.getOrNull(r.episodeIndex) }
     val startEp = (if (live && resume != null) eps.getOrNull(app.iduanju.core.hongguo.LiveChannelKey(resume.episodeNumber, resume.episodeGroup, resume.episodeTitle).find(eps))?.ep else resumeEp?.ep ?: resume?.episodeNumber)
+    val startEp = (if (live && resume != null) eps.getOrNull(app.iduanju.core.tvbox.LiveKey(resume.episodeNumber, resume.episodeGroup, resume.episodeTitle).find(eps))?.ep else resumeEp?.ep ?: resume?.episodeNumber)
         ?: eps.firstOrNull()?.ep ?: 1
     val play: (String, Int) -> Unit = { s, ep ->
         if (live) eps.firstOrNull { it.ep == ep }?.let { app.iduanju.data.Catalog.rememberChannel(s, app.iduanju.core.hongguo.LiveChannelKey(ep, it.page.orEmpty(), it.title)) }
+        if (live) eps.firstOrNull { it.ep == ep }?.let { app.iduanju.data.Catalog.rememberChannel(s, app.iduanju.core.tvbox.LiveKey(ep, it.page.orEmpty(), it.title)) }
         onPlay(s, ep)
     }
     val playTitle = when {
@@ -1301,6 +1304,7 @@ private fun RichNestedListSection(
             Text("作品列表", color = c.text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
             Text(
                 badgeLabel,
+                "共 ${items.size} 部",
                 color = c.secondary,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -2256,6 +2260,8 @@ internal fun sourceKeyOfSid(sid: String): String = when {
         val pid = app.iduanju.core.plugin.PluginVideo.pluginId(sid)
         if (pid != null) "plugin:$pid" else sid
     }
+    sid.startsWith("cms:") -> "cms:" + sid.removePrefix("cms:").substringBefore(':')
+    sid.startsWith("tvb:") -> "tvb:" + sid.removePrefix("tvb:").substringBefore(':')
     sid.startsWith("hg:") -> "huangguo"
     sid.all { it.isDigit() } && sid.isNotEmpty() -> "hongguo"
     else -> sid
@@ -2264,6 +2270,8 @@ internal fun sourceKeyOfSid(sid: String): String = when {
 internal fun mergeSwitchableSources(
     currentSid: String,
     pluginSources: List<Pair<String, String>>,
+    cmsSources: List<Pair<String, String>>,
+    tvboxSources: List<Pair<String, String>>,
 ): List<Pair<String, String>> {
     val curKey = sourceKeyOfSid(currentSid)
     val seen = HashSet<String>()
@@ -2271,6 +2279,12 @@ internal fun mergeSwitchableSources(
     for (entry in pluginSources) {
         if (entry.first != curKey && seen.add(entry.first)) {
             out += entry
+    val out = ArrayList<Pair<String, String>>(pluginSources.size + cmsSources.size + tvboxSources.size)
+    for (group in listOf(pluginSources, cmsSources, tvboxSources)) {
+        for (entry in group) {
+            if (entry.first != curKey && seen.add(entry.first)) {
+                out += entry
+            }
         }
     }
     return out
@@ -2278,6 +2292,7 @@ internal fun mergeSwitchableSources(
 
 private fun collectSwitchableSources(ia: IdjApp, currentSid: String): List<Pair<String, String>> {
     val adult = ia.settings.adultUnlocked
+    val adult = ia.cms.adultUnlocked
     val st = ia.settings
     val pluginSources = ia.plugins.visible(adult)
         .filter { app.iduanju.plugin.PluginStore.isVodType(it.type) }
@@ -2286,6 +2301,24 @@ private fun collectSwitchableSources(ia: IdjApp, currentSid: String): List<Pair<
             k to st.displayLabel(k, p.name)
         }
     return mergeSwitchableSources(currentSid, pluginSources)
+    val cmsSources = if (st.enableCMS) {
+        ia.cms.visibleSites.map { s ->
+            val k = "cms:${s.key}"
+            k to st.displayLabel(k, s.name)
+        }
+    } else {
+        emptyList()
+    }
+    val tvboxSources = ia.tvbox.activeRepo?.let { repo ->
+        ia.tvbox.visibleSites(repo, adult)
+            .filter {
+                it.site.searchable &&
+                    it.site.kind != app.iduanju.core.tvbox.SiteKind.Unsupported &&
+                    (!it.site.kind.isCode || repo.trusted)
+            }
+            .map { ref -> "tvb:${ref.uid}" to ref.site.name }
+    }.orEmpty()
+    return mergeSwitchableSources(currentSid, pluginSources, cmsSources, tvboxSources)
 }
 
 @Composable
@@ -2326,6 +2359,22 @@ private fun SwitchSourceSheet(
                                 withTimeoutOrNull(12_000L) {
                                     when {
                                         srcKey.startsWith("plugin:") -> ia.plugins.video(srcKey.removePrefix("plugin:")).search(q, 1, null).items
+                                        srcKey.startsWith("cms:") -> ia.cms.site(srcKey.removePrefix("cms:"))?.let {
+                                            app.iduanju.core.cms.MacCMS.search(it, q, 1).items
+                                        }.orEmpty()
+                                        srcKey.startsWith("tvb:") -> {
+                                            val uid = srcKey.removePrefix("tvb:")
+                                            ia.tvbox.engine.search(uid, q, 1).items
+                                                .filter { !it.folder && it.action.isEmpty() }
+                                                .map { v ->
+                                                    HGSeries(
+                                                        seriesId = v.sid,
+                                                        title = v.title,
+                                                        cover = v.cover,
+                                                        subtitle = v.remark.ifEmpty { null },
+                                                    )
+                                                }
+                                        }
                                         else -> emptyList()
                                     }
                                 }.orEmpty()

@@ -3,6 +3,7 @@ package app.iduanju.ui.home
 import app.iduanju.IdjApp
 import androidx.compose.runtime.mutableStateMapOf
 import app.iduanju.core.hongguo.VideoCategory
+import app.iduanju.core.cms.CMSCategory
 import app.iduanju.data.HomeFolder
 import app.iduanju.plugin.PluginStore
 
@@ -11,9 +12,12 @@ import app.iduanju.plugin.PluginStore
 internal enum class HomePageKind(val label: String) {
     BUILTIN("内置"), PLUGIN("插件"), FEATURE("功能");
     val isImported: Boolean get() = this == PLUGIN
+    BUILTIN("内置"), CMS("采集站"), PLUGIN("插件"), FEATURE("功能");
+    val isImported: Boolean get() = this == CMS || this == PLUGIN
 }
 
 /** One home page: a built-in source or a plugin. [key] is stable across label / order changes. */
+/** One home page: a built-in source, a 采集站 or a plugin. [key] is stable across label / order changes. */
 internal data class HomePageRef(
     val key: String,
     val rawLabel: String,
@@ -84,10 +88,15 @@ internal fun homeTopBarEntries(allManageable: List<HomePageRef> = allManageableH
 internal fun allManageableHomePages(): List<HomePageRef> {
     val app = IdjApp.instance
     val adult = app.settings.adultUnlocked
+    val adult = app.cms.adultUnlocked
     fun built(s: HomeSource, kind: HomePageKind = HomePageKind.FEATURE) = HomePageRef(s.name, s.label, s, kind)
     val dynamicSources = buildList {
         app.plugins.visible(adult).filter { PluginStore.isPlayableVideoType(it.type) }
             .forEach { add(HomePageRef("plugin:" + it.id, it.name, it, HomePageKind.PLUGIN)) }
+        if (app.settings.enableCMS) {
+            app.cms.visibleSites.filterNot { it.origin.equals("TVBox", ignoreCase = true) || it.origin.startsWith("TVBox") }
+                .forEach { add(HomePageRef("cms:" + it.key, it.name, it, HomePageKind.CMS)) }
+        }
     }
     val raw = buildList {
         if (dynamicSources.isEmpty()) add(HomePageRef("empty-plugins", "发现", "empty-plugins", HomePageKind.FEATURE))
@@ -130,6 +139,7 @@ internal sealed interface PluginSubTab {
 
 internal object PluginEditorialCache {
     val categories = mutableStateMapOf<String, List<VideoCategory>>()
+    val categories = mutableStateMapOf<String, List<app.iduanju.core.cms.CMSCategory>>()
     val selectedTab = mutableStateMapOf<String, Int>()
     fun invalidate(pluginId: String) {
         categories.remove(pluginId)
@@ -138,6 +148,7 @@ internal object PluginEditorialCache {
 }
 
 internal fun buildPluginSubTabs(p: PluginStore.Installed, cats: List<VideoCategory>): List<PluginSubTab> {
+internal fun buildPluginSubTabs(p: PluginStore.Installed, cats: List<app.iduanju.core.cms.CMSCategory>): List<PluginSubTab> {
     if (cats.isEmpty()) return emptyList()
     val groups = LinkedHashMap<String, Pair<String, MutableList<BoardSpec.Plugin>>>()
     fun addBoard(key: String, label: String, b: BoardSpec.Plugin) {

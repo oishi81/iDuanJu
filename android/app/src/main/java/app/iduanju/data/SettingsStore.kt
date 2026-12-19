@@ -25,12 +25,14 @@ object BottomTabPrefs {
     const val KEY_MUSIC = "music"
     const val KEY_NOVEL = "novel"
     const val KEY_PROFILE = "profile"
+    const val KEY_TVBOX = "tvbox"
     const val MAX_LABEL_LENGTH = 12
 
-    val DEFAULT_ORDER: List<String> = listOf(KEY_HOME, KEY_DISCOVER, KEY_MUSIC, KEY_NOVEL, KEY_PROFILE)
+    val DEFAULT_ORDER: List<String> = listOf(KEY_HOME, KEY_DISCOVER, KEY_TVBOX, KEY_MUSIC, KEY_NOVEL, KEY_PROFILE)
     val DEFAULT_LABELS: Map<String, String> = mapOf(
         KEY_HOME to "首页",
         KEY_DISCOVER to "找剧",
+        KEY_TVBOX to "TVBox",
         KEY_MUSIC to "音乐",
         KEY_NOVEL to "小说",
         KEY_PROFILE to "我的",
@@ -40,6 +42,7 @@ object BottomTabPrefs {
     fun routeForKey(key: String): String? = when (key) {
         KEY_HOME -> "home"
         KEY_DISCOVER -> "category"
+        KEY_TVBOX -> "tvbox"
         KEY_MUSIC -> "music"
         KEY_NOVEL -> "novel"
         KEY_PROFILE -> "profile"
@@ -49,16 +52,18 @@ object BottomTabPrefs {
     fun keyForRoute(route: String): String? = when (route) {
         "home" -> KEY_HOME
         "category" -> KEY_DISCOVER
+        "tvbox" -> KEY_TVBOX
         "music" -> KEY_MUSIC
         "novel" -> KEY_NOVEL
         "profile" -> KEY_PROFILE
         else -> null
     }
 
-    fun orderedKeys(savedOrder: List<String>, showMusic: Boolean, showNovel: Boolean): List<String> {
+    fun orderedKeys(savedOrder: List<String>, showMusic: Boolean, showNovel: Boolean, showTVBox: Boolean = false): List<String> {
         val visible = buildList {
             add(KEY_HOME)
             add(KEY_DISCOVER)
+            if (showTVBox) add(KEY_TVBOX)
             if (showMusic) add(KEY_MUSIC)
             if (showNovel) add(KEY_NOVEL)
             add(KEY_PROFILE)
@@ -152,6 +157,15 @@ class SettingsStore(ctx: Context) {
         get() = adultState.value
         set(v) { adultState.value = v; sp.edit().putBoolean("gate.adult", v).apply() }
     var liveFavoriteChannels by mutableStateOf<Set<String>>(readStringList(KEY_LIVE_FAVORITES).toSet())
+    var showTVBoxTab by mutableStateOf(sp.getBoolean("stv.home.showTVBox", false))
+        private set
+    var enableCMS by mutableStateOf(sp.getBoolean("stv.sources.enableCMS", false))
+        private set
+    /** Default OFF: prevents untrusted TVBox spider JARs from executing native code or writing .so files unless opted in. */
+    var allowTVBoxJar by mutableStateOf(sp.getBoolean("stv.tvbox.allowJar", false))
+        private set
+    /** Default ON: blocks TVBox JAR archives that bundle native .so / ELF binaries. */
+    var blockTVBoxJarSo by mutableStateOf(sp.getBoolean("stv.tvbox.blockJarSo", true))
         private set
     var homeOrder by mutableStateOf<List<String>>(readStringList(KEY_HOME_ORDER))
         private set
@@ -175,8 +189,11 @@ class SettingsStore(ctx: Context) {
         sp.edit().putBoolean(KEY_AUTO_REFRESH_SUBS, on).apply()
     }
 
-    fun orderedBottomTabKeys(showMusic: Boolean = showMusicTab, showNovel: Boolean = showNovelTab): List<String> =
-        BottomTabPrefs.orderedKeys(bottomTabOrder, showMusic, showNovel)
+    fun orderedBottomTabKeys(
+        showMusic: Boolean = showMusicTab,
+        showNovel: Boolean = showNovelTab,
+        showTVBox: Boolean = showTVBoxTab,
+    ): List<String> = BottomTabPrefs.orderedKeys(bottomTabOrder, showMusic, showNovel, showTVBox)
 
     fun bottomTabDisplayLabel(key: String, defaultLabel: String = BottomTabPrefs.DEFAULT_LABELS[key] ?: key): String =
         BottomTabPrefs.displayLabel(bottomTabLabels, key, defaultLabel)
@@ -220,6 +237,10 @@ class SettingsStore(ctx: Context) {
         liveFavoriteChannels = next
         writeStringList(KEY_LIVE_FAVORITES, next.sorted())
     }
+    fun updateShowTVBoxTab(on: Boolean) { showTVBoxTab = on; sp.edit().putBoolean("stv.home.showTVBox", on).apply() }
+    fun updateEnableCMS(on: Boolean) { enableCMS = on; sp.edit().putBoolean("stv.sources.enableCMS", on).apply() }
+    fun updateAllowTVBoxJar(on: Boolean) { allowTVBoxJar = on; sp.edit().putBoolean("stv.tvbox.allowJar", on).apply() }
+    fun updateBlockTVBoxJarSo(on: Boolean) { blockTVBoxJarSo = on; sp.edit().putBoolean("stv.tvbox.blockJarSo", on).apply() }
 
     fun isHiddenOnHome(key: String): Boolean = key != "hongguo" && key in homeHidden
 
@@ -290,6 +311,10 @@ class SettingsStore(ctx: Context) {
         bottomTabLabelsState.value = readRawStringMap(KEY_BOTTOM_TAB_LABELS)
         adultState.value = sp.getBoolean("gate.adult", false)
         liveFavoriteChannels = readStringList(KEY_LIVE_FAVORITES).toSet()
+        showTVBoxTab = sp.getBoolean("stv.home.showTVBox", false)
+        enableCMS = sp.getBoolean("stv.sources.enableCMS", false)
+        allowTVBoxJar = sp.getBoolean("stv.tvbox.allowJar", false)
+        blockTVBoxJarSo = sp.getBoolean("stv.tvbox.blockJarSo", true)
         homeOrder = readStringList(KEY_HOME_ORDER)
         homeHidden = readStringList(KEY_HOME_HIDDEN).toSet() - "hongguo"
         homeFolders = readFolders()
@@ -554,7 +579,9 @@ class SettingsStore(ctx: Context) {
             if (t.startsWith("site:")) return t.removePrefix("site:")
             if (t.startsWith("builtin:")) return t.removePrefix("builtin:")
             if (t.startsWith("plugin:")) return t
+            if (t.startsWith("plugin:") || t.startsWith("cms:")) return t
             if (t in setOf("hongguo", "channels", "manga", "novel", "music")) return t
+            if (t.startsWith("cms_")) return "cms:$t"
             return "plugin:$t"
         }
     }

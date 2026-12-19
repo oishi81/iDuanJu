@@ -550,6 +550,7 @@ fun TGChannelPreviewScreen(
                         GlassToast.show("已取消订阅 @$cleanUser")
                     } else {
                         val added = store.add(cleanUser, adult = app.settings.adultUnlocked && subscribedChannel?.isAdult == true)
+                        val added = store.add(cleanUser, adult = app.cms.adultUnlocked && subscribedChannel?.isAdult == true)
                         if (added != null) {
                             store.upsertMeta(channelInfo)
                             if (posts.isNotEmpty() && activeQuery.isBlank() && currentFocusId == 0) {

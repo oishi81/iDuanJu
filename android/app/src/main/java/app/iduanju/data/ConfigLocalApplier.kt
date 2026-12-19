@@ -2,6 +2,7 @@ package app.iduanju.data
 
 import android.content.Context
 import app.iduanju.IdjApp
+import app.iduanju.core.cms.CMSSite
 import app.iduanju.core.plugin.PluginSubscription
 import app.iduanju.core.sync.SyncDocument
 import app.iduanju.core.tg.TGChannel
@@ -18,6 +19,8 @@ import org.json.JSONObject
  * - 原生设置：删掉 M 里没有的键；
  * - 存在原生设置里的集合（订阅、TG 频道与规则、书源）：直接写成 M，恢复时的并集合并就不会把删掉的加回来；
  * - 插件：通过各自的 store 删除 M 里没有的条目。
+ * - 存在原生设置里的集合（采集站、订阅、TG 频道与规则、书源）：直接写成 M，恢复时的并集合并就不会把删掉的加回来；
+ * - 插件、TVBox 仓库与仓库源：通过各自的 store 删除 M 里没有的条目。
  */
 internal object ConfigLocalApplier {
 
@@ -25,6 +28,9 @@ internal object ConfigLocalApplier {
 
     /** 写入前用各自的模型过一遍，保证 store 读得回来（一条坏数据会让 store 丢掉其后的全部条目）。 */
     private val prefsCollections = listOf(
+        PrefsCollection(CMSStore.KEY, ConfigSyncNames.CMS_SITES) { item ->
+            CMSSite.fromJSON(item).takeIf { it.key.isNotEmpty() && it.api.isNotEmpty() }?.toJSON()
+        },
         PrefsCollection(PluginStore.SUBS, ConfigSyncNames.SUBSCRIPTIONS) { item ->
             runCatching { PluginSubscription.fromJSON(item) }.getOrNull()?.takeIf { it.url.isNotEmpty() }?.toJSON()
         },
@@ -44,6 +50,10 @@ internal object ConfigLocalApplier {
             writePrefsCollections(ctx, local, merged)
             writeLegadoSources(ctx, local, merged)
             removedIds(local, merged, ConfigSyncNames.PLUGIN_BUNDLES).forEach { app.plugins.remove(it) }
+        }
+        withContext(Dispatchers.Main.immediate) {
+            removedIds(local, merged, ConfigSyncNames.TVBOX_REPOS).forEach { app.tvbox.remove(it) }
+            removedIds(local, merged, ConfigSyncNames.TVBOX_DEPOTS).forEach { app.tvbox.removeDepot(it) }
         }
     }
 

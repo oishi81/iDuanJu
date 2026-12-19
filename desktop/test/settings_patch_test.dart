@@ -5,6 +5,8 @@ void main() {
   test('changedFieldsSince 只包含改动过的字段', () {
     const before = AppSettings(homeSourceOrder: ['a', 'b']);
     const after = AppSettings(homeSourceOrder: ['b', 'a']);
+    const before = AppSettings(homeSourceOrder: ['a', 'b'], enableTvbox: true);
+    const after = AppSettings(homeSourceOrder: ['b', 'a'], enableTvbox: true);
 
     final patch = after.changedFieldsSince(before);
 

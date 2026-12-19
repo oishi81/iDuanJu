@@ -29,6 +29,8 @@ internal object ConfigSyncNames {
     const val PORTABLE = "portable"
     const val TOMBSTONES = "configTombstones"
     const val NATIVE_PREFS = "androidPrefsBase64"
+    const val TVBOX_FILES = "tvboxFiles"
+    const val TVBOX_STATE = "tvbox_store_v2.json"
     const val LEGADO = "legadoSourcesBase64"
     const val PLUGIN_FILES = "pluginFiles"
     const val HOME_PREFS = "homePrefs"
@@ -37,20 +39,28 @@ internal object ConfigSyncNames {
     const val PREFER_LX_SOURCE = "preferLXSource"
     const val PORTABLE_PREFER_LX = "music.preferLXSource"
     const val GROUP_PORTABLE = "portable"
+    const val GROUP_TVBOX = "tvbox"
+    const val TVBOX_REPOS_FIELD = "repos"
+    const val TVBOX_DEPOTS_FIELD = "depots"
     private const val NATIVE_GROUP_PREFIX = "android:"
     val PORTABLE_SCALARS = listOf("adStripEnabled", "adultUnlocked")
+    val TVBOX_SCALARS = listOf("active", "allowLan", "doh")
 
+    val CMS_SITES = CollectionSpec("cmsSites", listOf("key"))
     val SUBSCRIPTIONS = CollectionSpec("pluginSubscriptions", listOf("url"))
     /** cookies 不参与比较，恢复时沿用原有的 cookie 合并。 */
     val PLUGIN_BUNDLES = CollectionSpec("pluginBundles", listOf("id"), setOf("cookies"))
     val TG_CHANNELS = CollectionSpec("tgChannels", listOf("username", "id"), lowercaseId = true)
     val HOME_FOLDER_ITEMS = CollectionSpec("homeFolders", listOf("id"))
+    val TVBOX_REPOS = CollectionSpec("tvboxRepos", listOf("id"))
+    val TVBOX_DEPOTS = CollectionSpec("tvboxDepots", listOf("id"))
     val LEGADO_SOURCES = CollectionSpec("legadoSources", listOf("bookSourceUrl", "sourceUrl"))
     /** 只在 Android 出现的 TG 屏蔽规则，存在原生设置 idj/stv.tg.rules。 */
     val TG_RULES = CollectionSpec("android:${SyncPrefKeys.PREFS_IDJ}/${TGStore.RULES}", listOf("id"))
 
     /** portable 段里直接是数组的集合：归档字段名 → 规格。 */
     val PORTABLE_ARRAYS = linkedMapOf(
+        "cmsSites" to CMS_SITES,
         "pluginSubscriptions" to SUBSCRIPTIONS,
         "pluginBundles" to PLUGIN_BUNDLES,
         "tgChannels" to TG_CHANNELS,
@@ -68,6 +78,7 @@ internal object ConfigDocExtractor {
         val portable = root.optJSONObject(ConfigSyncNames.PORTABLE) ?: JSONObject()
         ArchiveCodec.decodeNative(root)?.let { native -> addNative(native, groups, collections) }
         addPortable(portable, groups, collections)
+        ArchiveCodec.decodeTvboxState(root)?.let { state -> addTvbox(state, groups, collections) }
         ArchiveCodec.decodeLegado(root)?.let { collections[ConfigSyncNames.LEGADO_SOURCES.name] = itemsOf(it, ConfigSyncNames.LEGADO_SOURCES) }
         val tombstones = SyncDocumentJson.parseTombstones(portable.optJSONObject(ConfigSyncNames.TOMBSTONES))
         return SyncDocument(groups, collections.filterValues { it.isNotEmpty() }, tombstones)
@@ -116,6 +127,12 @@ internal object ConfigDocExtractor {
         groups[ConfigSyncNames.GROUP_PORTABLE] = SyncGroup(isComplete = false, values = scalars)
     }
 
+    private fun addTvbox(state: JSONObject, groups: MutableMap<String, SyncGroup>, collections: MutableMap<String, Map<String, SyncItem>>) {
+        groups[ConfigSyncNames.GROUP_TVBOX] = SyncGroup(isComplete = false, values = selectedValues(state, ConfigSyncNames.TVBOX_SCALARS))
+        state.optJSONArray(ConfigSyncNames.TVBOX_REPOS_FIELD)?.let { collections[ConfigSyncNames.TVBOX_REPOS.name] = itemsOf(it, ConfigSyncNames.TVBOX_REPOS) }
+        state.optJSONArray(ConfigSyncNames.TVBOX_DEPOTS_FIELD)?.let { collections[ConfigSyncNames.TVBOX_DEPOTS.name] = itemsOf(it, ConfigSyncNames.TVBOX_DEPOTS) }
+    }
+
     private fun valuesOf(obj: JSONObject, excluded: Set<String>): Map<String, String> {
         val out = LinkedHashMap<String, String>()
         obj.keys().forEach { key -> if (key !in excluded) CanonicalJson.field(obj, key)?.let { out[key] = it } }
@@ -132,6 +149,9 @@ internal object ArchiveCodec {
     private const val STRING_TYPE = "s"
 
     fun decodeNative(root: JSONObject): JSONObject? = decodeObject(root.optString(ConfigSyncNames.NATIVE_PREFS))
+
+    fun decodeTvboxState(root: JSONObject): JSONObject? =
+        root.optJSONObject(ConfigSyncNames.TVBOX_FILES)?.let { decodeObject(it.optString(ConfigSyncNames.TVBOX_STATE)) }
 
     /** 书源可能是数组，也可能是单个对象（与 AppBackup.mergeLegadoSources 一致）。 */
     fun decodeLegado(root: JSONObject): JSONArray? {

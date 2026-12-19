@@ -110,6 +110,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.iduanju.IdjApp
+import app.iduanju.core.cms.CMSSite
 import app.iduanju.core.hongguo.HGRankGenre
 import app.iduanju.core.hongguo.HGRankSub
 import app.iduanju.core.hongguo.HGSeries
@@ -139,11 +140,13 @@ private enum class HomeChannelBucket(val label: String) {
     SHORTDRAMA("短剧插件"),
     VIDEO("长视频插件"),
     LIVE("直播"),
+    CMS("采集站"),
     BUILTIN("内置与功能"),
     OTHER("其他片源"),
 }
 
 private fun homeBucketOf(item: HomePageRef): HomeChannelBucket = when (item.kind) {
+    HomePageKind.CMS -> HomeChannelBucket.CMS
     HomePageKind.PLUGIN -> when ((item.target as? PluginStore.Installed)?.type) {
         "shortdrama" -> HomeChannelBucket.SHORTDRAMA
         "video" -> HomeChannelBucket.VIDEO
@@ -157,6 +160,7 @@ private fun homeBucketIcon(b: HomeChannelBucket): ImageVector = when (b) {
     HomeChannelBucket.SHORTDRAMA -> Icons.Outlined.Bolt
     HomeChannelBucket.VIDEO -> Icons.Outlined.Movie
     HomeChannelBucket.LIVE -> Icons.Outlined.LiveTv
+    HomeChannelBucket.CMS -> Icons.Outlined.Dns
     HomeChannelBucket.BUILTIN -> Icons.Outlined.Widgets
     HomeChannelBucket.OTHER -> Icons.Outlined.Extension
 }
@@ -165,6 +169,7 @@ private fun homeBucketTint(c: app.iduanju.ui.theme.IdjColors, b: HomeChannelBuck
     HomeChannelBucket.SHORTDRAMA -> c.accent
     HomeChannelBucket.VIDEO -> if (c.dark) Color(0xFF60A5FA) else Color(0xFF2563EB)
     HomeChannelBucket.LIVE -> c.danger
+    HomeChannelBucket.CMS -> c.accentWarm
     HomeChannelBucket.BUILTIN -> c.ok
     HomeChannelBucket.OTHER -> if (c.dark) Color(0xFFA78BFA) else Color(0xFF7C3AED)
 }
@@ -454,8 +459,10 @@ private fun ChannelWorkbenchBody(
                         .clickable {
                             val shorts = allItems.filter { homeBucketOf(it) == HomeChannelBucket.SHORTDRAMA }.map { it.key }
                             val videos = allItems.filter { homeBucketOf(it) == HomeChannelBucket.VIDEO }.map { it.key }
+                            val cms = allItems.filter { homeBucketOf(it) == HomeChannelBucket.CMS }.map { it.key }
                             if (shorts.size >= 2) settings.createFolder("短剧", "bolt", shorts)
                             if (videos.size >= 2) settings.createFolder("影视", "film", videos)
+                            if (cms.size >= 2) settings.createFolder("采集站", "server", cms)
                         }
                         .padding(horizontal = 9.dp, vertical = 4.dp),
                 ) {
@@ -629,6 +636,7 @@ private fun ChannelWorkbenchBody(
             val subs: List<String> = when (p) {
                 HomeSource.huangguo -> listOf("视频站", "App 源")
                 HomeSource.ai -> p.subs().map { it.subLabel } + if (IdjApp.instance.settings.adultUnlocked) listOf("黄果 AI 站") else emptyList()
+                HomeSource.ai -> p.subs().map { it.subLabel } + if (IdjApp.instance.cms.adultUnlocked) listOf("黄果 AI 站") else emptyList()
                 HomeSource.hongguo -> p.subs().map { it.subLabel }
                 else -> emptyList()
             }
@@ -653,6 +661,7 @@ private fun ChannelWorkbenchBody(
     val featureSwitches = listOf(
         settings.showChannelsTab, settings.showMangaTab, settings.showNovelTab,
         settings.showMusicTab,
+        settings.showMusicTab, settings.showTVBoxTab, settings.enableCMS,
     )
     val enabledFeatureCount = featureSwitches.count { it }
     Column(Modifier.fillMaxWidth().dsCard(16.dp)) {
@@ -692,6 +701,8 @@ private fun ChannelWorkbenchBody(
                 }
                 Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SheetTile("底部音乐", settings.showMusicTab, Modifier.weight(1f).fillMaxHeight()) { settings.updateShowMusicTab(!settings.showMusicTab) }
+                    SheetTile("底部 TVBox", settings.showTVBoxTab, Modifier.weight(1f).fillMaxHeight()) { settings.updateShowTVBoxTab(!settings.showTVBoxTab) }
+                    SheetTile("苹果 CMS", settings.enableCMS, Modifier.weight(1f).fillMaxHeight()) { settings.updateEnableCMS(!settings.enableCMS) }
                 }
             }
         }
@@ -1057,6 +1068,19 @@ internal fun ChannelBar(
                                             onClick = { menuToken = null; app.plugins.remove(pl.id); onToast("已卸载「${pl.name}」") },
                                         )
                                     }
+                                    is CMSSite -> {
+                                        val site = entry.page.target
+                                        DropdownMenuItem(
+                                            text = { Text("停用采集站", color = c.danger) },
+                                            leadingIcon = { Icon(Icons.Outlined.PauseCircle, null, tint = c.danger, modifier = Modifier.size(18.dp)) },
+                                            onClick = { menuToken = null; app.cms.setEnabled(site.key, false); onToast("已停用「${entry.page.label}」") },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("删除采集站", color = c.danger) },
+                                            leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = c.danger, modifier = Modifier.size(18.dp)) },
+                                            onClick = { menuToken = null; app.cms.remove(site.key); onToast("已删除「${site.name}」") },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1101,6 +1125,7 @@ internal fun ChannelBar(
                                     menuToken = null
                                     val pIds = entry.members.mapNotNull { (it.target as? PluginStore.Installed)?.id }
                                     if (pIds.isNotEmpty()) app.plugins.setEnabledBatch(pIds.toSet(), false)
+                                    entry.members.mapNotNull { (it.target as? CMSSite)?.key }.forEach { app.cms.setEnabled(it, false) }
                                     onToast("已整组停用「${entry.folder.name}」片源")
                                 },
                             )
@@ -1198,6 +1223,12 @@ internal fun FolderMemberStrip(
                         DropdownMenuItem(
                             text = { Text("停用该插件", color = c.danger) },
                             onClick = { memberMenuKey = null; app.plugins.setEnabled(pl.id, false) },
+                        )
+                    }
+                    (m.target as? CMSSite)?.let { site ->
+                        DropdownMenuItem(
+                            text = { Text("停用采集站", color = c.danger) },
+                            onClick = { memberMenuKey = null; app.cms.setEnabled(site.key, false) },
                         )
                     }
                 }

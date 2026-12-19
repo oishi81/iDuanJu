@@ -22,6 +22,8 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material3.Icon
+import androidx.compose.material.icons.filled.Tv
+import kotlinx.coroutines.launch
 import java.util.Locale
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -55,6 +57,7 @@ import kotlin.math.roundToInt
 
 /**
  * iOS SourcesView (我的 → 片源管理): 内置 sources, adult gate (with 18+ confirmation), 插件管理 link,
+ * iOS SourcesView (我的 → 片源管理): 内置 sources, adult gate (with 18+ confirmation), 插件与采集站 link,
  * playback options. The 红果 device override is an advanced option, folded at the bottom.
  */
 @Composable
@@ -79,6 +82,10 @@ fun SourcesScreen(onBack: () -> Unit) {
     var message by remember { mutableStateOf<String?>(null) }
     var renamingBottomTabKey by remember { mutableStateOf<String?>(null) }
     val adult = ia.settings.adultUnlocked
+    var tvboxResidueBytes by remember { mutableLongStateOf(0L) }
+    val scope = rememberCoroutineScope()
+    val adult = ia.cms.adultUnlocked
+    LaunchedEffect(Unit) { tvboxResidueBytes = ia.tvbox.jarSandboxBytes() }
     val visibleBottomTabs = ia.settings.orderedBottomTabKeys(ia.settings.showMusicTab, ia.settings.showNovelTab)
     val bottomTabCustomized = ia.settings.bottomTabOrder.isNotEmpty() || ia.settings.bottomTabLabels.isNotEmpty()
 
@@ -196,17 +203,43 @@ fun SourcesScreen(onBack: () -> Unit) {
                 Icon(Icons.Rounded.RestartAlt, null, tint = c.accent, modifier = Modifier.size(20.dp))
                 Text("恢复默认", color = c.accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             }
+            RowDivider()
+            SwitchRow("底部 TVBox 入口", Icons.Filled.Tv, "默认关闭；开启后在底部导航栏（平板侧栏）显示「TVBox」标签", ia.settings.showTVBoxTab) {
+                ia.settings.updateShowTVBoxTab(it)
+                if (!it) ia.tvbox.unloadJars()
+            }
+            if (tvboxResidueBytes > 0L) {
+                RowDivider()
+                val mb = String.format(Locale.US, "%.1f MB", tvboxResidueBytes / (1024.0 * 1024.0))
+                LinkRow("清理 TVBox 历史残留（$mb）", ProfileIcons.reset, sub = "一键清扫旧版 TVBox JAR 写入的 .so、隔离笼与 Android/data 垃圾") {
+                    scope.launch {
+                        val r = ia.tvbox.purgeJarSandboxAndResidue()
+                        tvboxResidueBytes = ia.tvbox.jarSandboxBytes()
+                        val freed = String.format(Locale.US, "%.1f", r.freedBytes / (1024.0 * 1024.0))
+                        message = if (r.deletedFiles > 0) "已清理 ${r.deletedFiles} 个残留文件（释放 $freed MB）" else "已清理干净"
+                    }
+                }
+            }
+            RowDivider()
+            SwitchRow("启用苹果 CMS 采集站", ProfileIcons.server, "默认关闭；开启后在「插件」中管理采集站并在首页与搜索中显示", ia.settings.enableCMS) {
+                ia.settings.updateEnableCMS(it)
+            }
         }
         Group("插件") {
+        Group(if (ia.settings.enableCMS) "插件与采集站" else "插件") {
             LinkRow(
                 "插件管理",
                 ProfileIcons.plugin,
                 sub = "导入 .idjplugin 插件包、订阅与账号登录",
+                sub = if (ia.settings.enableCMS) "导入 .idjplugin 插件包、订阅、苹果 CMS 采集站与账号登录" else "导入 .idjplugin 插件包、订阅与账号登录",
             ) { go("plugins") }
         }
         Group("成人内容（默认隐藏）", footer = "开启后你自行安装的成人插件、Telegram 频道与漫画插件才会显示；所有结果一律过滤未成年人与非自愿题材。") {
             SwitchRow("显示成人片源", ProfileIcons.film, "成人插件 / 频道 / 漫画 · 仅限年满 18 周岁", adult) {
                 if (it) confirmAdult = true else { ia.settings.adultUnlocked = false; message = "已隐藏成人片源" }
+        Group("成人内容（默认隐藏）", footer = "开启后你自行安装的成人插件、采集站、Telegram 频道与漫画插件才会显示；所有结果一律过滤未成年人与非自愿题材。") {
+            SwitchRow("显示成人片源", ProfileIcons.film, "成人插件 / 采集站 / 频道 / 漫画 · 仅限年满 18 周岁", adult) {
+                if (it) confirmAdult = true else { ia.cms.adultUnlocked = false; message = "已隐藏成人片源" }
             }
         }
         Group("播放设置") {
@@ -345,6 +378,7 @@ fun SourcesScreen(onBack: () -> Unit) {
         message = "仅限年满 18 周岁的用户。开启后你自行安装的成人片源、频道与漫画插件才会显示；可随时在这里关闭。",
         confirmText = "我已年满 18 周岁",
         onConfirm = { ia.settings.adultUnlocked = true; confirmAdult = false; message = "已显示成人片源" },
+        onConfirm = { ia.cms.adultUnlocked = true; confirmAdult = false; message = "已显示成人片源" },
     )
     renamingBottomTabKey?.let { tabKey ->
         val defaultLabel = BottomTabPrefs.DEFAULT_LABELS[tabKey] ?: tabKey

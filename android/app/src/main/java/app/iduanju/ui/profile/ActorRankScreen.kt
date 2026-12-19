@@ -81,6 +81,7 @@ private object ActorRanking {
     fun availablePlugins(): List<app.iduanju.plugin.PluginStore.Installed> {
         val ia = IdjApp.instance
         return ia.plugins.videoPlugins(ia.settings.adultUnlocked, "peopleRank")
+        return ia.plugins.videoPlugins(ia.cms.adultUnlocked, "peopleRank")
     }
 
     fun resolvedPluginId(): String? {

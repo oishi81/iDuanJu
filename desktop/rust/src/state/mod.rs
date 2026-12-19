@@ -1,11 +1,19 @@
 use crate::library::{read_file_bytes, LibraryStore};
+use crate::maccms_tvbox::{
+    cms_site_key, extract_tvbox_depot_urls, normalize_maccms_api, parse_live_channels,
+    parse_tvbox_json_with_base, probe_stream_latency,
+};
 use crate::models::{
     CoreLogEntry, FavoriteMedia, MusicPluginConfig, MusicTrack, NasMusicConfig, NovelShelfEntry, PluginType,
     RpcResponse, WatchProgress, WebDavConfig, APP_VERSION, PLUGIN_COMPAT_VERSION,
+    CoreLogEntry, FavoriteMedia, LivePlaylistSource, MacCmsSite, MusicPluginConfig, MusicTrack,
+    NasMusicConfig, NovelShelfEntry, PluginType, RpcResponse, WatchProgress, WebDavConfig, APP_VERSION,
+    PLUGIN_COMPAT_VERSION,
 };
 use crate::music_runtime::nas_fetch_tracks;
 use crate::plugin_runtime::{clear_plugin_cookies, LogSink};
 use crate::proxy::ProxyServer;
+use crate::security::is_blocked_private_host;
 use crate::settings_patch::apply_settings_patch;
 use crate::sync::base::delete_base;
 use crate::sync::flow::{run_webdav_pull, run_webdav_push, run_webdav_sync, run_webdav_test};
@@ -21,6 +29,7 @@ use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
+use url::Url;
 
 mod accounts;
 mod helpers;
@@ -152,6 +161,8 @@ impl CoreEngine {
                     "proxyPort": self.proxy.port,
                     "pluginCount": s.state.plugins.len(),
                     "musicPluginCount": s.state.music_plugins.len() + idj_music,
+                    "maccmsCount": s.state.maccms_sites.len(),
+                    "liveSourceCount": s.state.live_sources.len(),
                     "proxyStatus": crate::net_proxy::proxy_status_json(),
                     "settings": s.state.settings
                 }))
@@ -480,6 +491,8 @@ impl CoreEngine {
                     "plugins": s.state.plugins,
                     "subscriptions": s.state.subscriptions,
                     "musicPlugins": s.state.music_plugins,
+                    "maccmsSites": s.state.maccms_sites,
+                    "liveSources": s.state.live_sources,
                     "history": history,
                     "favorites": favorites,
                     "musicFavorites": s.state.music_favorites,
@@ -1365,6 +1378,229 @@ impl CoreEngine {
                 self.music_remove_track_from_playlist(&playlist_id, &track_id)
             }
 
+            // -------- Optional MacCMS / M3U / TVBox --------
+            "maccms.add" => {
+                let name = str_p("name");
+                let api = normalize_maccms_api(&str_p("api"));
+                let Ok(u) = Url::parse(&api) else {
+                    return Err(("E_PARSE".into(), "采集站 API 地址无效".into()));
+                };
+                if is_blocked_private_host(u.host_str().unwrap_or("")) {
+                    return Err(("E_PERMISSION".into(), "禁止内网地址".into()));
+                }
+                let key = cms_site_key(&api);
+                let mut site = MacCmsSite {
+                    key: key.clone(),
+                    name: if name.is_empty() {
+                        u.host_str().unwrap_or("采集站").to_string()
+                    } else {
+                        name
+                    },
+                    api: api.clone(),
+                    adult: p.get("adult").and_then(|v| v.as_bool()).unwrap_or(false),
+                    enabled: true,
+                    origin: Some("manual".into()),
+                };
+                let mut s = self.store.write();
+                if let Some(ex) = s
+                    .state
+                    .maccms_sites
+                    .iter_mut()
+                    .find(|x| x.key == key || normalize_maccms_api(&x.api) == api)
+                {
+                    site.key = ex.key.clone();
+                    site.enabled = ex.enabled;
+                    *ex = site.clone();
+                } else {
+                    s.state.maccms_sites.push(site.clone());
+                }
+                s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
+                Ok(json!(site))
+            }
+            "maccms.toggle" => {
+                let key = str_p("key");
+                let enabled = p.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+                let mut s = self.store.write();
+                let Some(site) = s.state.maccms_sites.iter_mut().find(|x| x.key == key) else {
+                    return Err(("E_NOT_FOUND".into(), "采集站不存在".into()));
+                };
+                site.enabled = enabled;
+                let cloned = site.clone();
+                s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
+                Ok(json!(cloned))
+            }
+            "maccms.remove" => {
+                let key = str_p("key");
+                let mut s = self.store.write();
+                s.state.maccms_sites.retain(|x| x.key != key);
+                s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
+                Ok(json!(true))
+            }
+            "tvbox.remove_live" => {
+                let id = str_p("id");
+                let mut s = self.store.write();
+                s.state.live_sources.retain(|x| x.id != id);
+                s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
+                Ok(json!(true))
+            }
+            "tvbox.import_m3u" => {
+                let name = str_p("name");
+                let raw_url = str_p("url");
+                let content = if !raw_url.is_empty() {
+                    fetch_tvbox_text(&raw_url).await?
+                } else {
+                    str_p("content")
+                };
+                let channels = parse_live_channels(&content);
+                if !channels.is_empty() {
+                    let src = LivePlaylistSource {
+                        id: format!("live_{}", uuid::Uuid::new_v4().simple()),
+                        name: if name.is_empty() {
+                            live_title_from_url(&raw_url, "自定义直播列表")
+                        } else {
+                            name
+                        },
+                        url: if raw_url.is_empty() { None } else { Some(raw_url) },
+                        channels,
+                        updated_at_ms: chrono::Utc::now().timestamp_millis(),
+                    };
+                    let mut s = self.store.write();
+                    if let Some(ref u) = src.url {
+                        s.state
+                            .live_sources
+                            .retain(|x| x.url.as_deref() != Some(u.as_str()));
+                    }
+                    s.state.live_sources.push(src.clone());
+                    s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
+                    return Ok(json!(src));
+                }
+                let base = if raw_url.is_empty() {
+                    None
+                } else {
+                    Some(raw_url.as_str())
+                };
+                let (sites, live_urls) = parse_tvbox_json_with_base(&content, base)
+                    .map_err(|_| ("E_PARSE".into(), "未解析到有效直播频道".into()))?;
+                if sites.is_empty() && live_urls.is_empty() {
+                    return Err(("E_PARSE".into(), "未解析到有效直播频道".into()));
+                }
+                let (added_sites, added_lives) = self.register_tvbox_entries(sites, live_urls).await?;
+                Ok(json!({ "addedSites": added_sites, "addedLives": added_lives }))
+            }
+            "tvbox.import_json" => {
+                let name = str_p("name");
+                let raw_url = str_p("url");
+                let content = if !raw_url.is_empty() {
+                    fetch_tvbox_text(&raw_url).await?
+                } else {
+                    str_p("content")
+                };
+                let direct_channels = parse_live_channels(&content);
+                if !direct_channels.is_empty() {
+                    let src = LivePlaylistSource {
+                        id: format!("live_{}", uuid::Uuid::new_v4().simple()),
+                        name: if name.is_empty() {
+                            live_title_from_url(&raw_url, "自定义直播列表")
+                        } else {
+                            name
+                        },
+                        url: if raw_url.is_empty() { None } else { Some(raw_url) },
+                        channels: direct_channels,
+                        updated_at_ms: chrono::Utc::now().timestamp_millis(),
+                    };
+                    let mut s = self.store.write();
+                    if let Some(ref u) = src.url {
+                        s.state
+                            .live_sources
+                            .retain(|x| x.url.as_deref() != Some(u.as_str()));
+                    }
+                    s.state.live_sources.push(src);
+                    s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
+                    return Ok(json!({ "addedSites": 0, "addedLives": 1 }));
+                }
+                let base = if raw_url.is_empty() {
+                    None
+                } else {
+                    Some(raw_url.as_str())
+                };
+                let (mut sites, mut live_urls) =
+                    parse_tvbox_json_with_base(&content, base).map_err(|e| ("E_PARSE".into(), e))?;
+                if sites.is_empty() && live_urls.is_empty() {
+                    let depot_urls = extract_tvbox_depot_urls(&content, base);
+                    for (_, sub_url) in depot_urls.into_iter().take(3) {
+                        if let Ok(sub_text) = fetch_tvbox_text(&sub_url).await {
+                            let sub_chs = parse_live_channels(&sub_text);
+                            if !sub_chs.is_empty() {
+                                let src = LivePlaylistSource {
+                                    id: format!("live_{}", uuid::Uuid::new_v4().simple()),
+                                    name: live_title_from_url(&sub_url, "多仓直播源"),
+                                    url: Some(sub_url),
+                                    channels: sub_chs,
+                                    updated_at_ms: chrono::Utc::now().timestamp_millis(),
+                                };
+                                let mut s = self.store.write();
+                                if let Some(ref u) = src.url {
+                                    s.state
+                                        .live_sources
+                                        .retain(|x| x.url.as_deref() != Some(u.as_str()));
+                                }
+                                s.state.live_sources.push(src);
+                                s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
+                                return Ok(json!({ "addedSites": 0, "addedLives": 1 }));
+                            }
+                            if let Ok((sub_sites, sub_lives)) =
+                                parse_tvbox_json_with_base(&sub_text, Some(sub_url.as_str()))
+                            {
+                                if !sub_sites.is_empty() || !sub_lives.is_empty() {
+                                    sites = sub_sites;
+                                    live_urls = sub_lives;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                if sites.is_empty() && live_urls.is_empty() {
+                    return Err(("E_PARSE".into(), "配置里没有可导入的站点或直播源".into()));
+                }
+                let (added_sites, added_lives) = self.register_tvbox_entries(sites, live_urls).await?;
+                Ok(json!({ "addedSites": added_sites, "addedLives": added_lives }))
+            }
+            "tvbox.load_live" => {
+                let id = str_p("id");
+                let target_url = {
+                    let s = self.store.read();
+                    s.state
+                        .live_sources
+                        .iter()
+                        .find(|x| x.id == id)
+                        .and_then(|x| x.url.clone())
+                };
+                let Some(url) = target_url.filter(|u| !u.trim().is_empty()) else {
+                    return Err(("E_INVALID".into(), "该直播源没有在线订阅地址".into()));
+                };
+                let text = fetch_tvbox_text(&url).await?;
+                let channels = parse_live_channels(&text);
+                if channels.is_empty() {
+                    return Err(("E_PARSE".into(), "该直播源暂未解析到有效频道".into()));
+                }
+                let now = chrono::Utc::now().timestamp_millis();
+                let mut s = self.store.write();
+                let Some(src) = s.state.live_sources.iter_mut().find(|x| x.id == id) else {
+                    return Err(("E_INVALID".into(), "直播源不存在".into()));
+                };
+                src.channels = channels;
+                src.updated_at_ms = now;
+                let updated = src.clone();
+                s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
+                Ok(json!(updated))
+            }
+            "tvbox.probe_channel" => {
+                let url = str_p("url");
+                let ms = probe_stream_latency(&url).await;
+                Ok(json!({ "url": url, "latencyMs": ms }))
+            }
+
             // -------- Backup & WebDAV Sync --------
             "backup.export_file" => {
                 let path = PathBuf::from(str_p("path"));
@@ -1523,4 +1759,117 @@ impl CoreEngine {
             _ => Err(("E_UNSUPPORTED".into(), format!("未知接口：{}", method))),
         }
     }
+
+    async fn register_tvbox_entries(
+        &self,
+        sites: Vec<MacCmsSite>,
+        live_urls: Vec<(String, String)>,
+    ) -> Result<(usize, usize), (String, String)> {
+        let mut added_sites = 0usize;
+        let existing_live_urls: std::collections::HashSet<String> = {
+            let mut s = self.store.write();
+            for site in sites {
+                let norm = normalize_maccms_api(&site.api);
+                if !s
+                    .state
+                    .maccms_sites
+                    .iter()
+                    .any(|x| x.key == site.key || normalize_maccms_api(&x.api) == norm)
+                {
+                    s.state.maccms_sites.push(site);
+                    added_sites += 1;
+                }
+            }
+            if added_sites > 0 {
+                s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
+            }
+            s.state
+                .live_sources
+                .iter()
+                .filter_map(|x| x.url.clone())
+                .collect()
+        };
+
+        let pending: Vec<(String, String)> = live_urls
+            .into_iter()
+            .filter(|(_, u)| !existing_live_urls.contains(u))
+            .take(200)
+            .collect();
+
+        let mut eager_loaded: std::collections::HashMap<String, Vec<crate::models::TvChannel>> =
+            std::collections::HashMap::new();
+        for (_, lurl) in pending.iter().take(2) {
+            if let Ok(text) = fetch_tvbox_text(lurl).await {
+                let chs = parse_live_channels(&text);
+                if !chs.is_empty() {
+                    eager_loaded.insert(lurl.clone(), chs);
+                    break;
+                }
+            }
+        }
+
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut added_lives = 0usize;
+        if !pending.is_empty() {
+            let mut s = self.store.write();
+            for (lname, lurl) in pending {
+                let chs = eager_loaded.remove(&lurl).unwrap_or_default();
+                let updated_at_ms = if chs.is_empty() { 0 } else { now };
+                s.state.live_sources.push(LivePlaylistSource {
+                    id: format!("live_{}", uuid::Uuid::new_v4().simple()),
+                    name: lname,
+                    url: Some(lurl),
+                    channels: chs,
+                    updated_at_ms,
+                });
+                added_lives += 1;
+            }
+            s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
+        }
+        Ok((added_sites, added_lives))
+    }
+}
+
+fn live_title_from_url(url: &str, fallback: &str) -> String {
+    if let Ok(u) = Url::parse(url.trim()) {
+        if let Some(seg) = u.path_segments().and_then(|mut s| s.next_back()) {
+            let stem = seg.split('.').next().unwrap_or("").trim();
+            if !stem.is_empty() && !stem.eq_ignore_ascii_case("json") && !stem.eq_ignore_ascii_case("index") {
+                return stem.to_string();
+            }
+        }
+        if let Some(host) = u.host_str() {
+            if !host.is_empty() {
+                return host.to_string();
+            }
+        }
+    }
+    fallback.to_string()
+}
+
+async fn fetch_tvbox_text(raw_url: &str) -> Result<String, (String, String)> {
+    let url = raw_url.trim();
+    let parsed = Url::parse(url).map_err(|e| ("E_INVALID".into(), format!("链接格式无效：{}", e)))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(("E_INVALID".into(), "仅支持 http(s) 直播/配置链接".into()));
+    }
+    let client = crate::net_proxy::apply_proxy_policy(
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(15))
+            .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
+    )
+    .build()
+    .map_err(|e| ("E_NETWORK".into(), e.to_string()))?;
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| ("E_NETWORK".into(), e.to_string()))?;
+    if !resp.status().is_success() {
+        return Err((
+            "E_NETWORK".into(),
+            format!("请求失败 HTTP {}", resp.status().as_u16()),
+        ));
+    }
+    resp.text().await.map_err(|e| ("E_NETWORK".into(), e.to_string()))
 }

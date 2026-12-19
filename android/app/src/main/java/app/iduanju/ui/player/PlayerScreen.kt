@@ -39,6 +39,7 @@ import kotlinx.coroutines.delay
 
 /**
  * The player of the app: short drama, long video, live playlists and (with [queue]) novel video books.
+ * The player of the app: short drama, long video, TVBox VOD, TVBox live and (with [queue]) novel video books.
  *
  * [startEp] is the episode number (`HGEpisode.ep`), the channel number of live lists. Playback itself lives in
  * [PlayerSession], which survives recompositions and rotation; this composable only lays out surface, gestures, chrome
