@@ -1,7 +1,7 @@
 package app.iduanju.tvbox.runtime
 
+import android.app.Application
 import android.content.Context
-import android.content.ContextWrapper
 import android.content.SharedPreferences
 import app.iduanju.core.tvbox.JarHost
 import app.iduanju.core.tvbox.NetRequest
@@ -36,11 +36,18 @@ import java.util.zip.ZipInputStream
  * `codeCacheDir`, `obbDir`) into a single cage (`files/tvbox/jar-sandbox/`) so wild JARs can never litter
  * `Android/data/<pkg>/` or app root directories, and isolates `SharedPreferences` with a `tvbox_jar_` prefix
  * so JARs cannot read or mutate the host app's `idj` settings, cookies, or WebDAV credentials.
+ *
+ * Subclasses [Application] on purpose: CatVod jars call `Init.init(context)` which does
+ * `(Application) context` — a plain ContextWrapper throws ClassCastException there, leaving the jar's
+ * static context null and every spider call dying with "…Context.getPackageName() on a null object reference".
+ * The base context is still the real app, so package name / services behave normally; all storage stays caged.
  */
 class SandboxedJarContext(
     base: Context,
     val sandboxRoot: File,
-) : ContextWrapper(base.applicationContext ?: base) {
+) : Application() {
+
+    init { attachBaseContext(base.applicationContext ?: base) }
 
     private fun mkdir(dir: File): File = dir.apply { if (!exists()) mkdirs() }
     private fun safeName(raw: String): String =
@@ -122,6 +129,28 @@ class JarRuntime(
         stale.clear()
     }
 
+    /**
+     * CatVod jars expect `com.github.catvod.spider.Init.init(context)` to have run: every spider then reads the
+     * static application context (`Init.context()` / `Init.a|b|c(...)`, `getPackageName()`, files, prefs).
+     * Bundled jars ship their own copy of that class, so it has to go through the jar's class loader.
+     * [SandboxedJarContext] is an Application, so `init`'s `(Application) context` cast succeeds.
+     */
+    private fun bootstrap(loader: ClassLoader) {
+        try {
+            val initCls = loader.loadClass("com.github.catvod.spider.Init")
+            val init = initCls.getMethod("init", Context::class.java)
+            init.invoke(null, sandboxContext)
+            // Some builds only fill the singleton when a signature check passes; make sure the holder is never null.
+            val holder = initCls.getMethod("get").invoke(null)
+            val field = initCls.getDeclaredField("c").apply { isAccessible = true }
+            if (field.get(holder) == null) field.set(holder, sandboxContext)
+        } catch (_: ClassNotFoundException) {
+            // Not every jar bundles the Init helper — nothing to do.
+        } catch (e: Throwable) {
+            android.util.Log.w(TAG, "jar init failed: ${SpiderErrors.text(e)}", e)
+        }
+    }
+
     private fun load(http: TVBoxHttp, ref: SpiderRef): Loaded {
         if (!jarAllowed()) {
             throw ProviderException.unsupported("TVBox JAR 代码执行默认已关闭（防止第三方源向手机写入 .so 与垃圾文件）。如需使用，请前往「TVBox 配置 → 安全与隔离」开启。")
@@ -138,7 +167,7 @@ class JarRuntime(
             if (old != null && old.file == file) return old
             val loader = JarLoader(file.path, sandboxContext.codeCacheDir.path, JarRuntime::class.java.classLoader!!)
             Thread.currentThread().contextClassLoader = loader
-            try { loader.loadClass("com.github.catvod.spider.Init").getMethod("init", Context::class.java).invoke(null, sandboxContext) } catch (_: ClassNotFoundException) {} catch (_: NoSuchMethodException) {} catch (e: Throwable) { android.util.Log.w(TAG, "jar init failed: ${SpiderErrors.text(e)}", e) }
+            bootstrap(loader)
             val proxy = try { loader.loadClass("com.github.catvod.spider.Proxy").getMethod("proxy", Map::class.java) } catch (_: Throwable) { null }
             return Loaded(loader, file, proxy).also { loaded[ref.id] = it }
         }

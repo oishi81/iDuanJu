@@ -225,7 +225,6 @@ internal fun BottomConsole(
                         HudIcon(if (dims.landscape) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen, if (dims.landscape) "退出全屏" else "横屏全屏", onOrientation)
                     }
                 }
-                VodControls(session, ui, dims, enabled)
                 if (session.channelList) ReplayControls(session, ui, dims, enabled) else VodControls(session, ui, dims, enabled)
             } else {
                 // Uncrowded portrait cinema layout (matches iOS Build 45): full-width smooth scrubber + airy 44 dp dock.
@@ -233,7 +232,6 @@ internal fun BottomConsole(
                     if (!ui.locked) { session.seekTo(it); ui.showChrome = true }
                 }
                 Spacer(Modifier.height(6.dp))
-                PortraitDock(session, ui, enabled, canToggleOrientation, onOrientation)
                 if (session.channelList) {
                     ReplayControls(session, ui, dims, enabled)
                 } else {
