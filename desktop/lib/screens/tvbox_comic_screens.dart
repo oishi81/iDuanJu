@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit_video/media_kit_video.dart';
@@ -8,7 +7,6 @@ import '../core/app_controller.dart';
 import '../core/models.dart';
 import '../theme/doodle_kit.dart';
 import '../theme/idj_theme.dart';
-import '../theme/skeleton_kit.dart';
 import '../widgets/desktop_chrome.dart';
 import '../widgets/pc_management_dialogs.dart';
 

@@ -1413,6 +1413,7 @@ class _BottomTabPrefsDialogState extends State<_BottomTabPrefsDialog> {
   YMTabGlyph _glyphFor(NavTab tab) => switch (tab) {
     NavTab.home => YMTabGlyph.home,
     NavTab.discover => YMTabGlyph.discover,
+    NavTab.tvbox => YMTabGlyph.tvbox,
     NavTab.comic => YMTabGlyph.comic,
     NavTab.novel => YMTabGlyph.novel,
     NavTab.music => YMTabGlyph.music,

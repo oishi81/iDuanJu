@@ -1202,6 +1202,7 @@ class AppController extends ChangeNotifier {
   static String navTabCanonicalKey(NavTab tab) => switch (tab) {
     NavTab.home => 'home',
     NavTab.discover => 'discover',
+    NavTab.tvbox => 'tvbox',
     NavTab.comic => 'comic',
     NavTab.novel => 'novel',
     NavTab.music => 'music',
@@ -1213,6 +1214,7 @@ class AppController extends ChangeNotifier {
   static NavTab? navTabFromCanonicalKey(String key) => switch (key.trim()) {
     'home' => NavTab.home,
     'discover' => NavTab.discover,
+    'tvbox' => NavTab.tvbox,
     'comic' => NavTab.comic,
     'novel' => NavTab.novel,
     'music' => NavTab.music,
@@ -1224,6 +1226,7 @@ class AppController extends ChangeNotifier {
   static String defaultNavTabLabel(NavTab tab) => switch (tab) {
     NavTab.home => '首页',
     NavTab.discover => '找剧',
+    NavTab.tvbox => 'TVBox',
     NavTab.comic => '漫画',
     NavTab.novel => '小说',
     NavTab.music => '音乐',

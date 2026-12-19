@@ -311,6 +311,10 @@ extension _PluginsScreenSourcesExt on _PluginsScreenState {
                                             const SizedBox(width: 6),
                                             _buildMiniTag(c, '拉取失败', color: c.danger),
                                           ],
+                                          if (sub.cmsCount > 0) ...[
+                                            const SizedBox(width: 6),
+                                            _buildMiniTag(c, '${sub.cmsCount} 采集站', color: c.accentWarm),
+                                          ],
                                           const SizedBox(width: 8),
                                           Text(
                                             '更新于 ${_formatRelativeTime(sub.updatedAtMs)}',
@@ -329,10 +333,6 @@ extension _PluginsScreenSourcesExt on _PluginsScreenState {
                                       ),
                                     ],
                                   ),
-                                    if (sub.cmsCount > 0) ...[
-                                      const SizedBox(width: 6),
-                                      _buildMiniTag(c, '${sub.cmsCount} 采集站', color: c.accentWarm),
-                                    ],
                                 ),
                                 const SizedBox(width: 10),
                                 YMAsyncButton(
@@ -374,8 +374,6 @@ extension _PluginsScreenSourcesExt on _PluginsScreenState {
                             ),
                           ),
                         ),
-                          ),
-                        ],
                       ),
                     );
                   },
@@ -565,6 +563,8 @@ extension _PluginsScreenSourcesExt on _PluginsScreenState {
                             icon: Icons.delete_outline_rounded,
                             tooltip: '移除采集站',
                             onPressed: () => ctrl.removeMacCmsSite(site.key),
+                          ),
+                        ],
                       ),
                     );
                   },
