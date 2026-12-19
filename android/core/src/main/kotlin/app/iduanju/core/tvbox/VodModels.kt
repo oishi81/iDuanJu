@@ -135,7 +135,12 @@ object VodMapper {
         val tags = (listOf(s(v.opt("type_name"), 30)) + s(v.opt("vod_class"), 80).split(',', '/', ' ')).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         if (ContentFilter.isBlocked(listOf(title) + tags)) throw ProviderException.unsupported("该内容已被过滤")
         val lines = lines(J.str(v.opt("vod_play_from")), J.str(v.opt("vod_play_url")))
-        if (lines.isEmpty()) throw ProviderException.unsupported("站点没有给出播放列表")
+        if (lines.isEmpty()) {
+            val keys = v.keys().asSequence().joinToString(",")
+            throw ProviderException.unsupported(
+                "站点没有给出播放列表（keys=$keys from=${J.str(v.opt("vod_play_from")).take(30)} url=${J.str(v.opt("vod_play_url")).take(80)}）"
+            )
+        }
         val sid = TVBoxId.vod(uid, id)
         val play = lines.mapIndexed { li, l ->
             HGPlayLine(li.toString(), l.flag, l.eps.mapIndexed { i, (n, u) ->
