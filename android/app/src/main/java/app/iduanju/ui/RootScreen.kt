@@ -87,7 +87,6 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /** The root tab pages: they cross-fade, everything else is pushed. */
-private val RootRoutes = setOf("home", "category", "music", "novel", "profile")
 private val RootRoutes = setOf("home", "tvbox", "category", "music", "novel", "profile")
 
 /** Lets deep rows (继续观看 · 全部) open a route without threading callbacks through every page. */

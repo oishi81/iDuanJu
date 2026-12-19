@@ -124,7 +124,6 @@ internal fun TopBar(
                         val tv = IdjApp.instance.tvbox
                         val name = session.episode?.title.orEmpty()
                         val fav = st.isLiveFavorite(name)
-                        val fav = tv.isFavorite(name)
                         CircleBtn(if (fav) Icons.Filled.Star else Icons.Filled.StarBorder, if (fav) "取消收藏频道" else "收藏频道", enabled && name.isNotEmpty(), dims.button, dims.buttonIcon,
                             tint = if (fav) pc.accent else Color.White) {
                             st.toggleLiveFavorite(name)

@@ -66,14 +66,11 @@ import java.util.Date
 import java.util.Locale
 
 /** What the player reads from a channel's `media` JSON. */
-internal class ChannelMeta(val logo: String, val sources: Int) {
 internal class ChannelMeta(val logo: String, val sources: Int, val guide: Boolean, val replayDays: Int) {
     companion object {
-        private val none = ChannelMeta("", 0)
         private val none = ChannelMeta("", 0, false, 0)
         fun of(ep: HGEpisode): ChannelMeta = runCatching {
             val o = JSONObject(ep.media ?: "{}")
-            ChannelMeta(o.optString("logo"), o.optJSONArray("urls")?.length() ?: 0)
             val c = o.optJSONObject("catchup")
             ChannelMeta(o.optString("logo"), o.optJSONArray("urls")?.length() ?: 0, o.optString("epg").isNotBlank(), if (c == null) 0 else c.optInt("days").coerceIn(1, 7))
         }.getOrDefault(none)
@@ -128,8 +125,6 @@ internal fun LiveHeading(session: PlayerSession, dims: PlayerDimens, modifier: M
         Text(ep?.title?.ifBlank { null } ?: session.detail?.title.orEmpty(), color = Color.White, fontSize = if (dims.tablet) 18.sp else 16.sp, fontWeight = FontWeight.Bold,
             maxLines = 1, overflow = TextOverflow.Ellipsis, style = TextStyle(shadow = Shadow(Color.Black.copy(0.65f), blurRadius = 6f)))
         Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            LiveBadge()
-            val sub = listOfNotNull(if (n > 1 && i >= 0) "线路 ${i + 1}/$n" else null, ep?.page?.takeIf { it.isNotBlank() }, session.tags.res).joinToString(" · ")
             if (session.replay != null) ReplayBadge() else LiveBadge()
             val sub = listOfNotNull(if (n > 1 && i >= 0) "线路 ${i + 1}/$n" else null, session.replay?.title ?: ep?.page?.takeIf { it.isNotBlank() }, session.tags.res).joinToString(" · ")
             if (sub.isNotEmpty()) Text(sub, color = Color.White.copy(0.72f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -285,7 +280,6 @@ internal fun ChannelList(session: PlayerSession, modifier: Modifier, onPick: (In
     var group by remember(channels) { mutableStateOf(session.episode?.page?.takeIf { it.isNotBlank() } ?: ALL) }
     var query by remember { mutableStateOf("") }
     val favourites = st.liveFavoriteChannels
-    val favourites = tv.state.favorites
     val shown = remember(channels, group, query, if (group == FAV) favourites else null) {
         val q = query.trim()
         channels.indices.filter { i ->
@@ -314,7 +308,6 @@ internal fun ChannelList(session: PlayerSession, modifier: Modifier, onPick: (In
             items(shown, key = { it }, contentType = { 0 }) { i ->
                 val ep = channels[i]
                 ChannelRow(ep, i + 1, i == session.epIndex, ep.title in favourites, onStar = { st.toggleLiveFavorite(ep.title) }) { onPick(i) }
-                ChannelRow(ep, i + 1, i == session.epIndex, ep.title in favourites, onStar = { tv.toggleFavorite(ep.title) }) { onPick(i) }
             }
         }
     }

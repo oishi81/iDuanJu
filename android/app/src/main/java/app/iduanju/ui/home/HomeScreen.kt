@@ -353,7 +353,6 @@ fun HomeScreen(onOpenDetail: (String) -> Unit, onSearch: () -> Unit = {}, onPlay
     var showOnboarding by remember {
         val sp = ctx.getSharedPreferences("idj", android.content.Context.MODE_PRIVATE)
         val done = sp.getBoolean("stv.onboarding.done", false)
-        val empty = IdjApp.instance.plugins.plugins.isEmpty()
         val empty = IdjApp.instance.plugins.plugins.isEmpty() && IdjApp.instance.cms.sites.isEmpty()
         if (!done && !empty) sp.edit().putBoolean("stv.onboarding.done", true).apply()
         mutableStateOf(!done && empty)

@@ -195,7 +195,6 @@ private fun PluginsSummaryTab(actions: MineActions) {
     val app = IdjApp.instance
     val store = app.plugins
     val adult = app.settings.adultUnlocked
-    val adult = app.cms.adultUnlocked
     val visiblePlugins = store.plugins.filter { adult || !it.adult }
     val enabledCount = visiblePlugins.count { it.enabled }
     val adultPluginCount = store.plugins.count { it.adult }

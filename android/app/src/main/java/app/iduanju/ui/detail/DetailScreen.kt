@@ -181,7 +181,6 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onPlay: (String, Int) -> 
         }
     }
 
-    val availableSwitchSources = remember(activeSid, ia.plugins.plugins.toList(), ia.settings.adultUnlocked) {
     val availableSwitchSources = remember(activeSid, ia.plugins.plugins.toList(), ia.cms.sites.toList(), ia.cms.adultUnlocked, ia.tvbox.activeRepo) {
         collectSwitchableSources(ia, activeSid)
     }
@@ -289,11 +288,9 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onPlay: (String, Int) -> 
     val live = d?.isLive == true
     val resumeEp = resume?.let { r -> eps.firstOrNull { it.ep == r.episodeNumber } ?: eps.getOrNull(r.episodeIndex) }
     val startEp = (if (live && resume != null) eps.getOrNull(app.iduanju.core.hongguo.LiveChannelKey(resume.episodeNumber, resume.episodeGroup, resume.episodeTitle).find(eps))?.ep else resumeEp?.ep ?: resume?.episodeNumber)
-    val startEp = (if (live && resume != null) eps.getOrNull(app.iduanju.core.tvbox.LiveKey(resume.episodeNumber, resume.episodeGroup, resume.episodeTitle).find(eps))?.ep else resumeEp?.ep ?: resume?.episodeNumber)
         ?: eps.firstOrNull()?.ep ?: 1
     val play: (String, Int) -> Unit = { s, ep ->
         if (live) eps.firstOrNull { it.ep == ep }?.let { app.iduanju.data.Catalog.rememberChannel(s, app.iduanju.core.hongguo.LiveChannelKey(ep, it.page.orEmpty(), it.title)) }
-        if (live) eps.firstOrNull { it.ep == ep }?.let { app.iduanju.data.Catalog.rememberChannel(s, app.iduanju.core.tvbox.LiveKey(ep, it.page.orEmpty(), it.title)) }
         onPlay(s, ep)
     }
     val playTitle = when {
@@ -2275,10 +2272,6 @@ internal fun mergeSwitchableSources(
 ): List<Pair<String, String>> {
     val curKey = sourceKeyOfSid(currentSid)
     val seen = HashSet<String>()
-    val out = ArrayList<Pair<String, String>>(pluginSources.size)
-    for (entry in pluginSources) {
-        if (entry.first != curKey && seen.add(entry.first)) {
-            out += entry
     val out = ArrayList<Pair<String, String>>(pluginSources.size + cmsSources.size + tvboxSources.size)
     for (group in listOf(pluginSources, cmsSources, tvboxSources)) {
         for (entry in group) {
@@ -2292,7 +2285,6 @@ internal fun mergeSwitchableSources(
 
 private fun collectSwitchableSources(ia: IdjApp, currentSid: String): List<Pair<String, String>> {
     val adult = ia.settings.adultUnlocked
-    val adult = ia.cms.adultUnlocked
     val st = ia.settings
     val pluginSources = ia.plugins.visible(adult)
         .filter { app.iduanju.plugin.PluginStore.isVodType(it.type) }
@@ -2300,7 +2292,6 @@ private fun collectSwitchableSources(ia: IdjApp, currentSid: String): List<Pair<
             val k = "plugin:${p.id}"
             k to st.displayLabel(k, p.name)
         }
-    return mergeSwitchableSources(currentSid, pluginSources)
     val cmsSources = if (st.enableCMS) {
         ia.cms.visibleSites.map { s ->
             val k = "cms:${s.key}"

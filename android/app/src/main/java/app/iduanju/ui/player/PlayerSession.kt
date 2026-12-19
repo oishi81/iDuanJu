@@ -178,7 +178,6 @@ class PlayerSession internal constructor(
     var replay by mutableStateOf<Programme?>(null)
         private set
     /** Playing the live signal: no time line, speed or seeking. */
-    val live: Boolean get() = channelList
     val live: Boolean get() = channelList && replay == null
     val hasPrev: Boolean get() = if (channelList) episodes.size > 1 else epIndex > 0
     val hasNext: Boolean get() = if (channelList) episodes.size > 1 else epIndex >= 0 && epIndex + 1 < episodes.size
@@ -679,7 +678,6 @@ class PlayerSession internal constructor(
                 } else null
                 val program = replay
                 reused = prepared != null || !forceResolve && EpisodeCache.peekResolved(ep) != null
-                val r = EpisodeCache.peekResolved(ep)?.takeIf { prepared != null && !forceResolve } ?: EpisodeCache.resolve(ep, forceResolve).await()
                 val r = if (program != null) withContext(Dispatchers.IO) { IdjApp.instance.tvbox.catchup(ep, program) } ?: throw IllegalStateException("这个频道不支持回看")
                     else EpisodeCache.peekResolved(ep)?.takeIf { prepared != null && !forceResolve } ?: EpisodeCache.resolve(ep, forceResolve).await()
                 streams = r.streams

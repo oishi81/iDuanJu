@@ -51,7 +51,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.iduanju.IdjApp
 import app.iduanju.core.tvbox.LiveGroup
-import app.iduanju.core.tvbox.LiveKey
+import app.iduanju.core.hongguo.LiveChannelKey
 import app.iduanju.core.tvbox.SiteKind
 import app.iduanju.core.tvbox.SpiderErrors
 import app.iduanju.core.tvbox.TVBoxEngine
@@ -572,7 +572,7 @@ private fun LiveSection(pane: LivePane, live: TVBoxLiveRef, onPlay: (String, Int
                             if (epg) LaunchedEffect(row.key) { pane.nowPlaying(row) }
                             Box(Modifier.weight(1f)) {
                                 ChannelRow(row, pane.now[row.key]?.text.orEmpty(), row.channel.name in favorites, live.live.logo, onFavorite = { store.toggleFavorite(row.channel.name) }) {
-                                    Catalog.rememberChannel(TVBoxId.live(pane.uid), LiveKey(row.number, row.group.name, row.channel.name, row.channel.urls.firstOrNull().orEmpty()))
+                                    Catalog.rememberChannel(TVBoxId.live(pane.uid), LiveChannelKey(row.number, row.group.name, row.channel.name))
                                     onPlay(TVBoxId.live(pane.uid), row.number)
                                 }
                             }
@@ -584,7 +584,7 @@ private fun LiveSection(pane: LivePane, live: TVBoxLiveRef, onPlay: (String, Int
                 items(shown, key = { it.key }, contentType = { "channel" }) { row ->
                     if (epg) LaunchedEffect(row.key) { pane.nowPlaying(row) }
                     ChannelRow(row, pane.now[row.key]?.text.orEmpty(), row.channel.name in favorites, live.live.logo, onFavorite = { store.toggleFavorite(row.channel.name) }) {
-                        Catalog.rememberChannel(TVBoxId.live(pane.uid), LiveKey(row.number, row.group.name, row.channel.name, row.channel.urls.firstOrNull().orEmpty()))
+                        Catalog.rememberChannel(TVBoxId.live(pane.uid), LiveChannelKey(row.number, row.group.name, row.channel.name))
                         onPlay(TVBoxId.live(pane.uid), row.number)
                     }
                 }

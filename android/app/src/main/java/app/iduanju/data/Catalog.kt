@@ -12,7 +12,6 @@ import app.iduanju.core.plugin.PluginVideo
 import app.iduanju.core.util.ProviderException
 import app.iduanju.core.tg.TGPost
 import app.iduanju.core.tg.TGVideo
-import app.iduanju.core.tvbox.LiveKey
 import app.iduanju.core.tvbox.TVBoxId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -20,17 +19,14 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 
 /**
- * Routes a namespaced series id to its provider (红果 by default, "plugin:<id>:…" → idj1 plugin,
- * "tg:…" → Telegram channel, "direct:…" → inline video block).
  * Routes a namespaced series id to its provider (红果 by default, "cms:<key>:<id>" → MacCMS, "plugin:<id>:…" → idj1 plugin,
- * "tvb:<uid>:<vod_id>" → TVBox site, "tvl:<uid>" → TVBox live list).
+ * "tvb:<uid>:<vod_id>" → TVBox site, "tvl:<uid>" → TVBox live list, "tg:…" → Telegram channel, "direct:…" → inline video block).
  */
 object Catalog {
     private const val DETAIL_TTL_MS = 5 * 60_000L
     private val coverAlternatives = android.util.LruCache<String, List<String>>(512)
     private val previewHints = java.util.concurrent.ConcurrentHashMap<String, Pair<String, String>>()
     private val channelHints = java.util.concurrent.ConcurrentHashMap<String, LiveChannelKey>()
-    private val channelHints = java.util.concurrent.ConcurrentHashMap<String, LiveKey>()
     private val detailCache = java.util.concurrent.ConcurrentHashMap<String, Pair<HGSeriesDetail, Long>>()
     private val detailLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
 
@@ -46,13 +42,10 @@ object Catalog {
 
     /** The live channel a tap means; the route only carries its number. */
     fun rememberChannel(sid: String, key: LiveChannelKey) { channelHints[sid] = key }
-    fun rememberChannel(sid: String, key: LiveKey) { channelHints[sid] = key }
 
     /** [number]'s channel: the one just tapped, else the one last watched under that number. */
     fun channel(sid: String, number: Int): LiveChannelKey = channelHints.remove(sid)?.takeIf { it.number == number }
         ?: IdjApp.instance.library.progress(sid)?.takeIf { it.episodeNumber == number }?.let { LiveChannelKey(number, it.episodeGroup, it.episodeTitle) } ?: LiveChannelKey(number, "", "")
-    fun channel(sid: String, number: Int): LiveKey = channelHints.remove(sid)?.takeIf { it.number == number }
-        ?: IdjApp.instance.library.progress(sid)?.takeIf { it.episodeNumber == number }?.let { LiveKey(number, it.episodeGroup, it.episodeTitle) } ?: LiveKey(number, "", "")
 
     fun knownCovers(sid: String): List<String> = coverAlternatives.get(sid).orEmpty()
 
@@ -71,8 +64,6 @@ object Catalog {
     }
 
     fun isDirectVideo(sid: String) = sid.startsWith("direct:")
-    fun isLegacyRemoved(sid: String) = sid.startsWith("cms:") || sid.startsWith("tvb:") || sid.startsWith("tvl:")
-    fun isHongguo(sid: String) = !isDirectVideo(sid) && !isLegacyRemoved(sid) && !PluginVideo.isPlugin(sid) &&
     fun isCMS(sid: String) = sid.startsWith("cms:")
     fun isTVBox(sid: String) = TVBoxId.isVod(sid)
     /** A live channel list: no timeline, no progress, never cached. */
@@ -139,7 +130,6 @@ object Catalog {
         if (System.currentTimeMillis() - hit.second < DETAIL_TTL_MS &&
             (hit.first.episodes.isNotEmpty() || hit.first.nestedItems.isNotEmpty() || hit.first.blocks.isNotEmpty())
         ) return hit.first
-        if (System.currentTimeMillis() - hit.second < DETAIL_TTL_MS && hit.first.episodes.isNotEmpty()) return hit.first
         detailCache.remove(sid, hit)
         return null
     }
@@ -157,7 +147,6 @@ object Catalog {
             }
             val loaded = when {
                 isDirectVideo(sid) -> directVideos[sid]?.first ?: throw ProviderException.invalid("视频块已过期，请返回重试")
-                isLegacyRemoved(sid) -> throw ProviderException.invalid("已不再支持 TVBox / 苹果 CMS 片源")
                 TVBoxId.isTVBox(sid) -> IdjApp.instance.tvbox.detail(sid).also { if (it.title.isEmpty()) it.title = peekTitle(sid); if (it.cover.isEmpty()) it.cover = peekCover(sid) }
                 isCMS(sid) -> MacCMS.detail(cmsSite(sid), sid)
                 PluginVideo.isPlugin(sid) -> friendly {
@@ -186,7 +175,6 @@ object Catalog {
             if ((loaded.episodes.isNotEmpty() || loaded.nestedItems.isNotEmpty() || loaded.blocks.isNotEmpty()) && !loaded.isLive) {
                 detailCache[sid] = loaded to System.currentTimeMillis()
             }
-            if (loaded.episodes.isNotEmpty() && !isLive(sid)) detailCache[sid] = loaded to System.currentTimeMillis()
             rememberPreview(sid, loaded.title, loaded.cover)
             loaded
         }
@@ -222,7 +210,6 @@ object Catalog {
         return merged
     }
 
-    /** [detail] off the main thread. */
     /**
      * [detail] off the main thread. A TVBox lookup ends together with its caller: the site may have only one thread, and what
      * the user opens next must not wait for what was left.
@@ -231,7 +218,6 @@ object Catalog {
         if (TGVideo.isTG(sid) && cachedDetail(sid) == null) {
             ensureTGPost(sid)
         }
-        return withContext(Dispatchers.IO) { detail(sid, web = false) }
         return if (TVBoxId.isTVBox(sid)) runInterruptible(Dispatchers.IO) { detail(sid, web = false) } else withContext(Dispatchers.IO) { detail(sid, web = false) }
     }
 
@@ -269,7 +255,6 @@ object Catalog {
             val st = directVideos[ep.vid]?.second ?: throw ProviderException.invalid("视频块已过期，请返回重试")
             HGResolvedVideo(vid = ep.vid, url = st.url, streams = listOf(st))
         }
-        isLegacyRemoved(ep.vid) -> throw ProviderException.invalid("已不再支持 TVBox / 苹果 CMS 片源")
         TVBoxId.isTVBox(ep.vid) -> IdjApp.instance.tvbox.resolve(ep)
         isCMS(ep.vid) -> MacCMS.resolve(cmsSite(ep.vid), ep)
         PluginVideo.isPlugin(ep.vid) -> friendly { plugin(ep.vid).resolve(ep) }

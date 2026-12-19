@@ -91,7 +91,6 @@ fun NovelScreen(
     var shelfRevision by remember { mutableIntStateOf(0) }
     val pluginStore = app.iduanju.IdjApp.instance.plugins
     val adultUnlocked = app.iduanju.IdjApp.instance.settings.adultUnlocked
-    val adultUnlocked = app.iduanju.IdjApp.instance.cms.adultUnlocked
     val pluginNovelSig = pluginStore.plugins
         .filter { it.type == "novel" }
         .map { "${it.id}:${it.name}:${it.enabled}:${it.adult}" }

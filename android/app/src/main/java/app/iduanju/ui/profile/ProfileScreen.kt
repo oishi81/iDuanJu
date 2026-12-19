@@ -105,7 +105,6 @@ fun ProfileScreen(onOpenDetail: (String) -> Unit = {}) {
     val loginPlugins by remember {
         derivedStateOf {
             val adult = ia.settings.adultUnlocked
-            val adult = ia.cms.adultUnlocked
             // Music plugin logins live inside 「听歌 / 音乐与音源设置」, not stacked on the Profile header.
             ia.plugins.visible(adult).filter { it.type != "music" && ia.plugins.manifest(it.id)?.login == true }
         }
@@ -230,8 +229,6 @@ fun ProfileScreen(onOpenDetail: (String) -> Unit = {}) {
     val manageGroupBlock: @Composable () -> Unit = {
         GroupItem {
             val adult = ia.settings.adultUnlocked
-            val n = ia.plugins.plugins.count { !it.adult || adult }
-            val adult = ia.cms.adultUnlocked
             val n = ia.plugins.plugins.count { !it.adult || adult } + if (ia.settings.enableCMS) ia.cms.sites.count { !it.adult || adult } else 0
             LinkRow("片源管理", ProfileIcons.sources, trailing = if (n > 0) "$n 个片源" else "插件驱动") { go("sources") }
             RowDivider()

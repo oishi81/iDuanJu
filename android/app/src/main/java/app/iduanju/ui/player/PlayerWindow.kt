@@ -335,7 +335,6 @@ internal fun PlayerMediaSessionEffects(session: PlayerSession, ctx: Context, lab
     DisposableEffect(media) { onDispose { media.release() } }
     val d = session.detail
     val title = if (session.channelList) session.episode?.title?.ifBlank { null } ?: d?.title.orEmpty() else d?.title.orEmpty()
-    val subtitle = if (session.channelList) d?.title.orEmpty() else label
     val subtitle = if (session.channelList) session.replay?.title ?: d?.title.orEmpty() else label
     val dur by rememberUpdatedState(session.clock)
     // One duration read per change, not per tick.

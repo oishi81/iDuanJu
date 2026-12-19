@@ -10,13 +10,10 @@ import app.iduanju.plugin.PluginStore
 /** 首页数据模型（原 HomeScreen.kt 中的页面列表、顶栏条目与插件子榜），手机端与电视端共用。 */
 
 internal enum class HomePageKind(val label: String) {
-    BUILTIN("内置"), PLUGIN("插件"), FEATURE("功能");
-    val isImported: Boolean get() = this == PLUGIN
     BUILTIN("内置"), CMS("采集站"), PLUGIN("插件"), FEATURE("功能");
     val isImported: Boolean get() = this == CMS || this == PLUGIN
 }
 
-/** One home page: a built-in source or a plugin. [key] is stable across label / order changes. */
 /** One home page: a built-in source, a 采集站 or a plugin. [key] is stable across label / order changes. */
 internal data class HomePageRef(
     val key: String,
@@ -88,7 +85,6 @@ internal fun homeTopBarEntries(allManageable: List<HomePageRef> = allManageableH
 internal fun allManageableHomePages(): List<HomePageRef> {
     val app = IdjApp.instance
     val adult = app.settings.adultUnlocked
-    val adult = app.cms.adultUnlocked
     fun built(s: HomeSource, kind: HomePageKind = HomePageKind.FEATURE) = HomePageRef(s.name, s.label, s, kind)
     val dynamicSources = buildList {
         app.plugins.visible(adult).filter { PluginStore.isPlayableVideoType(it.type) }
@@ -139,7 +135,6 @@ internal sealed interface PluginSubTab {
 
 internal object PluginEditorialCache {
     val categories = mutableStateMapOf<String, List<VideoCategory>>()
-    val categories = mutableStateMapOf<String, List<app.iduanju.core.cms.CMSCategory>>()
     val selectedTab = mutableStateMapOf<String, Int>()
     fun invalidate(pluginId: String) {
         categories.remove(pluginId)
@@ -147,8 +142,10 @@ internal object PluginEditorialCache {
     }
 }
 
+internal fun buildPluginSubTabs(p: PluginStore.Installed, cats: List<CMSCategory>): List<PluginSubTab> =
+    buildPluginSubTabs(p, cats.map { VideoCategory(it.id, it.name, it.isRank, it.group, it.isHome) })
+
 internal fun buildPluginSubTabs(p: PluginStore.Installed, cats: List<VideoCategory>): List<PluginSubTab> {
-internal fun buildPluginSubTabs(p: PluginStore.Installed, cats: List<app.iduanju.core.cms.CMSCategory>): List<PluginSubTab> {
     if (cats.isEmpty()) return emptyList()
     val groups = LinkedHashMap<String, Pair<String, MutableList<BoardSpec.Plugin>>>()
     fun addBoard(key: String, label: String, b: BoardSpec.Plugin) {

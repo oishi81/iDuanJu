@@ -58,7 +58,6 @@ fun TvSourcesScreen() {
     val app = IdjApp.instance
     val store = app.plugins
     val adult = app.settings.adultUnlocked
-    val adult = app.cms.adultUnlocked
     val plugins = store.plugins.filter { adult || !it.adult }
     val subscriptions = store.subscriptions.toList()
     val adultPluginCount = store.plugins.count { it.adult }
@@ -188,7 +187,6 @@ private fun openSubscriptionPicker(
 ) {
     val store = IdjApp.instance.plugins
     val adultUnlocked = IdjApp.instance.settings.adultUnlocked
-    val adultUnlocked = IdjApp.instance.cms.adultUnlocked
     val installedIds = store.plugins.associateBy { it.id }
     val visibleEntries = sub.plugins.filter { it.adult != true || adultUnlocked }
     val videoEntries = visibleEntries.filter { it.type?.let(PluginStore::isPlayableVideoType) ?: true }
@@ -334,7 +332,6 @@ private fun String.withVersionPrefix() = if (startsWith(VERSION_PREFIX) || isEmp
 /** 添加片源：支持遥控器屏幕键盘输入或同局域网手机扫码一键推送网址。 */
 @Composable
 private fun AddSection(host: app.iduanju.ui.tv.components.TvOverlayHost, onInstall: (String) -> Unit) {
-    val spec = app.iduanju.ui.tv.components.TvTextEntrySpec(title = "从网址添加片源", placeholder = "插件包或订阅 json 地址", snippets = listOf("https://", "http://", ".json"), onSubmit = onInstall)
     val spec = app.iduanju.ui.tv.components.TvTextEntrySpec(title = "从网址添加片源", placeholder = "插件包、订阅 json 或 TVBox 地址", snippets = listOf("https://", "http://", ".json"), onSubmit = onInstall)
     Column {
         TvGroupHeader("添加片源")

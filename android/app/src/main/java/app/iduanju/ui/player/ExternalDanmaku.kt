@@ -24,7 +24,6 @@ internal object ExternalDanmaku {
     /** Blocking; call off the main thread. [lan]: may the address lead into the local network. */
     fun fetch(url: String, lan: Boolean = true): HGDanmakuResult = try {
         val text = PlayerHttp.client(lan).newCall(Request.Builder().url(url).header("User-Agent", PlayerHttp.DEFAULT_UA).build()).execute().use { resp ->
-        val text = PlayerHttp.client(lan).newCall(Request.Builder().url(url).header("User-Agent", app.iduanju.core.cms.MacCMS.UA).build()).execute().use { resp ->
             if (!resp.isSuccessful) return HGDanmakuResult(emptyList(), error = "弹幕 HTTP ${resp.code}")
             val body = resp.body ?: return HGDanmakuResult(emptyList())
             // OkHttp only undoes gzip; the Bilibili endpoint answers with a raw deflate stream.

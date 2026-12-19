@@ -668,7 +668,6 @@ class PluginStore(private val ctx: Context,
         val t = text.trim()
         if (M3UImport.isChannelList(t)) return Pasted.Plugin(installM3U(t, null, name, origin ?: "paste"))
         if (!t.startsWith("https://", ignoreCase = true) && !t.startsWith("http://", ignoreCase = true)) {
-            if (isUnsupportedTVBox(t)) throw PluginException("E_INSTALL", "不再支持 TVBox 配置，请导入 .idjplugin 插件或订阅")
             if (isTVBox(t)) return Pasted.TVBox(t)
             val decoded = runCatching { app.iduanju.core.tvbox.TVBoxDecoder.decode(t.toByteArray()) }.getOrNull()
             if (decoded != null && isTVBox(decoded)) return Pasted.TVBox(decoded)
@@ -676,7 +675,6 @@ class PluginStore(private val ctx: Context,
         }
         val body = download(t)
         if (M3UImport.isChannelList(body)) return Pasted.Plugin(installM3U(body, t, name, origin ?: t))
-        if (isUnsupportedTVBox(body)) throw PluginException("E_INSTALL", "不再支持 TVBox 配置，请导入 .idjplugin 插件或订阅")
         if (isTVBox(body)) return Pasted.TVBox(t)
         val decodedBody = runCatching { app.iduanju.core.tvbox.TVBoxDecoder.decode(body.toByteArray()) }.getOrNull()
         if (decodedBody != null && isTVBox(decodedBody)) return Pasted.TVBox(t)
@@ -694,8 +692,6 @@ class PluginStore(private val ctx: Context,
         }
     }
 
-    private fun isUnsupportedTVBox(text: String): Boolean {
-        val o = app.iduanju.core.util.LenientJson.objectOrNull(text) ?: return false
     /** Comments, trailing commas and bare keys are normal in these configs. */
     private fun isTVBox(text: String): Boolean {
         val o = app.iduanju.core.tvbox.LenientJson.objectOrNull(text) ?: return false

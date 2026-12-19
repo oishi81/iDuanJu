@@ -119,7 +119,6 @@ fun PluginsScreen(onBack: () -> Unit) {
     val store = ia.plugins
     val adult = ia.settings.adultUnlocked
     val cms = ia.cms
-    val adult = cms.adultUnlocked
     val accounts = ia.pluginAccounts
     val scope = rememberCoroutineScope()
     val ctx = androidx.compose.ui.platform.LocalContext.current
@@ -259,7 +258,6 @@ fun PluginsScreen(onBack: () -> Unit) {
     LaunchedEffect(activeSub) { if (selectedSubUrl != null && activeSub == null) selectedSubUrl = null }
     BackHandler(enabled = selectedSubUrl != null) { selectedSubUrl = null }
 
-    val effectiveMode = mode
     val visibleCms = cms.sites.filter { !it.adult || adult }
     val showCmsTab = ia.settings.enableCMS || visibleCms.isNotEmpty()
     val effectiveMode = if (!showCmsTab && mode == PluginWorkbenchMode.CMS) PluginWorkbenchMode.WORKBENCH else mode

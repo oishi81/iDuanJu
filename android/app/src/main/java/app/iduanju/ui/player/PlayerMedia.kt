@@ -98,14 +98,9 @@ internal object PlayerHttp {
         .connectTimeout(8, TimeUnit.SECONDS).readTimeout(12, TimeUnit.SECONDS).build()
     private val system = direct.newBuilder().proxySelector(LanDirectProxySelector).build()
     private fun guarded(c: OkHttpClient) = c.newBuilder().dns(PlayerLanGuard).addNetworkInterceptor(PlayerLanGuard).build()
-    private val system = direct.newBuilder().proxySelector(TVBoxNet.LAN_DIRECT_PROXY_SELECTOR).build()
-    private fun guarded(c: OkHttpClient) = c.newBuilder().dns(TVBoxMediaGuard).addNetworkInterceptor(TVBoxMediaGuard).build()
     private val guardedDirect by lazy { guarded(direct) }
     private val guardedSystem by lazy { guarded(system) }
     val client: OkHttpClient get() = if (HGNet.playerUsesSystemProxy) system else direct
-    /** [lan] = false: never into the local network. */
-    fun client(lan: Boolean, targetUrl: String? = null): OkHttpClient =
-        if (lan) client else if (HGNet.playerUsesSystemProxy) guardedSystem else guardedDirect
     /** [lan] = false: never into the local network (TVBox configs without that permission). */
     fun client(lan: Boolean, targetUrl: String? = null): OkHttpClient {
         val baseClient = if (lan) client else if (HGNet.playerUsesSystemProxy) guardedSystem else guardedDirect
@@ -145,7 +140,6 @@ internal object PlayerHttp {
             if (!start.startsWith("#EXTM3U")) throw IOException("不是播放列表")
         }
         val raw = readCapped(resp.body!!.byteStream(), MAX_PLAYLIST)
-        val raw = TVBoxNet.capped(resp.body!!.byteStream(), MAX_PLAYLIST)
         val decoded = if (isPng) RoUdPng.unwrap(raw, MAX_PLAYLIST) else raw
         val text = String(decoded, Charsets.UTF_8)
         if (!text.trimStart('\uFEFF', ' ', '\r', '\n', '\t').startsWith("#EXTM3U")) throw IOException("不是播放列表")

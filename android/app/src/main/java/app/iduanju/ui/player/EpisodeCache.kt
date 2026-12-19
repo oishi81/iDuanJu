@@ -160,7 +160,6 @@ object EpisodeCache {
             peekResolved(ep)?.let { return@synchronized CompletableDeferred(it) }
         }
         resolving[k]?.task?.takeIf { it.isActive } ?: scope.async(start = CoroutineStart.LAZY) {
-            val r = app.iduanju.data.Catalog.resolve(ep, force)
             val r = if (TVBoxId.isTVBox(ep.vid)) runInterruptible { app.iduanju.data.Catalog.resolve(ep, force) } else app.iduanju.data.Catalog.resolve(ep, force)
             r.also { if (it.streams.isNotEmpty()) resolved[k] = Stamped(it) }
         }.also { task ->
@@ -173,8 +172,6 @@ object EpisodeCache {
 
     /** Cancel superseded in-flight episode resolutions when switching away. */
     fun abandon(keep: String?) { resolving.values.filter { it.vid != keep }.forEach { it.task.cancel() } }
-    /** TVBox resolving occupies the site's one thread or a hidden page: what nobody is going to play any more ends at once. */
-    fun abandon(keep: String?) { resolving.values.filter { it.vid != keep && TVBoxId.isTVBox(it.vid) }.forEach { it.task.cancel() } }
 
     /** [live] streams are always played from their own address: a rewritten playlist would be a snapshot. */
     suspend fun open(vid: String, s: HGStream, live: Boolean = false, forceSniff: Boolean = false, onStatus: (String) -> Unit = {}): Playable = withContext(Dispatchers.IO) {
