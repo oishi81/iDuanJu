@@ -6,6 +6,7 @@ import app.iduanju.core.hongguo.VideoCategory
 import app.iduanju.core.cms.CMSCategory
 import app.iduanju.data.HomeFolder
 import app.iduanju.plugin.PluginStore
+import kotlin.jvm.JvmName
 
 /** 首页数据模型（原 HomeScreen.kt 中的页面列表、顶栏条目与插件子榜），手机端与电视端共用。 */
 
@@ -142,6 +143,7 @@ internal object PluginEditorialCache {
     }
 }
 
+@JvmName("buildPluginSubTabsFromCms")
 internal fun buildPluginSubTabs(p: PluginStore.Installed, cats: List<CMSCategory>): List<PluginSubTab> =
     buildPluginSubTabs(p, cats.map { VideoCategory(it.id, it.name, it.isRank, it.group, it.isHome) })
 
