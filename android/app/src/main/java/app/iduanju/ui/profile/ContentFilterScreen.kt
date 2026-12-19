@@ -60,7 +60,6 @@ fun ContentFilterScreen(onBack: () -> Unit) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("词表由你维护", fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, color = c.text)
                 Text(
-                    "插件、黄果与漫画的结果都会按这三组词过滤：标题或标签命中任意一个词，该条结果直接丢弃。",
                     "插件、采集站、TVBox、黄果与漫画的结果都会按这三组词过滤：标题或标签命中任意一个词，该条结果直接丢弃。",
                     fontSize = 12.sp, lineHeight = 18.sp, color = c.secondary,
                 )

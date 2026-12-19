@@ -330,10 +330,6 @@ internal fun ModeSwitcherRow(
                 .padding(3.dp),
             horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            val modes = listOf(
-                PluginWorkbenchMode.WORKBENCH to installedCount,
-                PluginWorkbenchMode.SUBS to subCount,
-            )
             val modes = buildList {
                 add(PluginWorkbenchMode.WORKBENCH to installedCount)
                 add(PluginWorkbenchMode.SUBS to subCount)
@@ -966,7 +962,6 @@ internal fun PasteDialog(onDismiss: () -> Unit, onDone: (String) -> Unit) {
     val clip = LocalClipboardManager.current
     var text by remember { mutableStateOf("") }
     GlassConfirm(onDismiss, "粘贴插件内容", "安装", { onDone(text) }, confirmEnabled = text.isNotBlank()) {
-        GlassTextField(text, { text = it }, placeholder = ".idjplugin 或 M3U 频道列表", singleLine = false, minLines = 5, maxLines = 8, fontSize = 13.sp)
         GlassTextField(text, { text = it }, placeholder = ".idjplugin、M3U 频道列表或 TVBox JSON 配置", singleLine = false, minLines = 5, maxLines = 8, fontSize = 13.sp)
         TextAction("从剪贴板粘贴") { clip.getText()?.text?.let { text = it } }
     }

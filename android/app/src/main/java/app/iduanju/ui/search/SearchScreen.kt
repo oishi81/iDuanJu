@@ -186,7 +186,6 @@ fun SearchScreen(
             app.iduanju.plugin.PluginStore.isVodType(it.type) ||
                 (it.type == "live" && ia.plugins.hasCapability(it.id, "search"))
         }
-            .map { "plugin:" + it.id to st.displayLabel("plugin:" + it.id, it.name) }
             .map { "plugin:" + it.id to st.displayLabel("plugin:" + it.id, it.name) } +
             if (st.enableCMS) ia.cms.visibleSites.map { "cms:" + it.key to st.displayLabel("cms:" + it.key, it.name) } else emptyList()
     } }

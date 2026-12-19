@@ -3,7 +3,6 @@ package app.iduanju.ui.player
 import app.iduanju.core.hongguo.HGDanmaku
 import app.iduanju.core.hongguo.HGDanmakuResult
 import app.iduanju.core.util.LenientJson
-import app.iduanju.core.tvbox.LenientJson
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject

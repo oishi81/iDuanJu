@@ -372,7 +372,6 @@ fun SourcesScreen(onBack: () -> Unit) {
         message = "仅限年满 18 周岁的用户。开启后你自行安装的成人片源、频道与漫画插件才会显示；可随时在这里关闭。",
         confirmText = "我已年满 18 周岁",
         onConfirm = { ia.settings.adultUnlocked = true; confirmAdult = false; message = "已显示成人片源" },
-        onConfirm = { ia.cms.adultUnlocked = true; confirmAdult = false; message = "已显示成人片源" },
     )
     renamingBottomTabKey?.let { tabKey ->
         val defaultLabel = BottomTabPrefs.DEFAULT_LABELS[tabKey] ?: tabKey

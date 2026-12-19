@@ -64,7 +64,6 @@ private fun withPluginNovelSources(parsed: List<NovelSource>): List<NovelSource>
     val injected = runCatching {
         app.iduanju.IdjApp.instance.plugins
             .novelPlugins(app.iduanju.IdjApp.instance.settings.adultUnlocked)
-            .novelPlugins(app.iduanju.IdjApp.instance.cms.adultUnlocked)
             .map { NovelSource(app.iduanju.core.plugin.PluginNovelBridge.sourceJson(it.id, it.name)) }
     }.getOrDefault(emptyList())
     return base + injected

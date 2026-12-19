@@ -98,7 +98,6 @@ fun TvMineScreen() {
             MineWorkbenchHeader(
                 subTab = subTab,
                 pluginCount = idj.plugins.plugins.count { idj.settings.adultUnlocked || !it.adult },
-                pluginCount = idj.plugins.plugins.count { idj.cms.adultUnlocked || !it.adult },
                 onSelect = { subTab = it },
             )
 

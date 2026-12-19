@@ -200,7 +200,6 @@ fun FeedGrid(key: String, cats: List<Pair<String, String>>, load: (String, Int) 
                         error != null -> item("state", full, "state") { ErrorState("加载失败", note = error) { scope.launch { more() } } }
                         loading || !bucket.loaded -> items(cols * 3, key = { "skeleton$it" }, contentType = { "skeleton" }) { PosterSkeleton() }
                         else -> item("state", full, "state") {
-                            EmptyState("该分类暂无内容", note = "当前分类暂未返回片源，请尝试切换其他具体分类。", icon = Icons.Rounded.VideoLibrary)
                             EmptyState("该分类暂无内容", note = "部分采集站的父分类不直接提供资源，请选择动作片、国产剧等具体分类。", icon = Icons.Rounded.VideoLibrary)
                         }
                     }

@@ -247,7 +247,6 @@ fun DoodleCrayonWave(
 
 /** Unified Yimeng hand-drawn double-pass crayon tab glyphs (1:1 with iOS `YMTabGlyph`). */
 enum class YMTabGlyph {
-    HOME, DISCOVER, MUSIC, PROFILE, SEARCH;
     HOME, TVBOX, DISCOVER, MUSIC, PROFILE, SEARCH;
 
     fun subpaths(s: Float): List<androidx.compose.ui.graphics.Path> = when (this) {

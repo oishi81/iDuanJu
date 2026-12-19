@@ -1301,7 +1301,6 @@ private fun RichNestedListSection(
             Text("作品列表", color = c.text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
             Text(
                 badgeLabel,
-                "共 ${items.size} 部",
                 color = c.secondary,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
