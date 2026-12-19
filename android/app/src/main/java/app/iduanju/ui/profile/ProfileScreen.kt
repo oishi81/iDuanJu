@@ -175,7 +175,6 @@ fun ProfileScreen(onOpenDetail: (String) -> Unit = {}) {
 
     val contentGroupBlock: @Composable () -> Unit = {
         GroupItem {
-            LinkRow("Telegram 频道", ProfileIcons.telegram, trailing = "${ia.tg.visible(ia.settings.adultUnlocked).size} 个") { go("home/channels") }
             LinkRow("Telegram 频道", ProfileIcons.telegram, trailing = "${ia.tg.visible(ia.cms.adultUnlocked).size} 个") { go("home/channels") }
             RowDivider()
             LinkRow("漫画", ProfileIcons.manga, trailing = ia.manga.favorites.size.takeIf { it > 0 }?.let { "收藏 $it" }) { go("home/manga") }

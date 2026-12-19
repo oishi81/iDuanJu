@@ -105,6 +105,27 @@ fun SourcesScreen(onBack: () -> Unit) {
             SwitchRow("底部音乐入口", Icons.Filled.MusicNote, "在底部导航栏（平板侧栏）显示独立「音乐」标签", ia.settings.showMusicTab) {
                 ia.settings.updateShowMusicTab(it)
             }
+            RowDivider()
+            SwitchRow("底部 TVBox 入口", Icons.Filled.Tv, "默认关闭；开启后在底部导航栏（平板侧栏）显示「TVBox」标签", ia.settings.showTVBoxTab) {
+                ia.settings.updateShowTVBoxTab(it)
+                if (!it) ia.tvbox.unloadJars()
+            }
+            if (tvboxResidueBytes > 0L) {
+                RowDivider()
+                val mb = String.format(Locale.US, "%.1f MB", tvboxResidueBytes / (1024.0 * 1024.0))
+                LinkRow("清理 TVBox 历史残留（$mb）", ProfileIcons.reset, sub = "一键清扫旧版 TVBox JAR 写入的 .so、隔离笼与 Android/data 垃圾") {
+                    scope.launch {
+                        val r = ia.tvbox.purgeJarSandboxAndResidue()
+                        tvboxResidueBytes = ia.tvbox.jarSandboxBytes()
+                        val freed = String.format(Locale.US, "%.1f", r.freedBytes / (1024.0 * 1024.0))
+                        message = if (r.deletedFiles > 0) "已清理 ${r.deletedFiles} 个残留文件（释放 $freed MB）" else "已清理干净"
+                    }
+                }
+            }
+            RowDivider()
+            SwitchRow("启用苹果 CMS 采集站", ProfileIcons.server, "默认关闭；开启后在「插件」中管理采集站并在首页与搜索中显示", ia.settings.enableCMS) {
+                ia.settings.updateEnableCMS(it)
+            }
         }
         Group("底栏排序与命名", footer = "调整底部导航栏（平板与电视端侧栏）的顺序与短标签名称，支持 WebDAV 多端同步；建议 2–4 字（最多 12 字）。") {
             visibleBottomTabs.forEachIndexed { idx, tabKey ->
@@ -202,27 +223,7 @@ fun SourcesScreen(onBack: () -> Unit) {
                 Icon(Icons.Rounded.RestartAlt, null, tint = c.accent, modifier = Modifier.size(20.dp))
                 Text("恢复默认", color = c.accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             }
-            RowDivider()
-            SwitchRow("底部 TVBox 入口", Icons.Filled.Tv, "默认关闭；开启后在底部导航栏（平板侧栏）显示「TVBox」标签", ia.settings.showTVBoxTab) {
-                ia.settings.updateShowTVBoxTab(it)
-                if (!it) ia.tvbox.unloadJars()
-            }
-            if (tvboxResidueBytes > 0L) {
-                RowDivider()
-                val mb = String.format(Locale.US, "%.1f MB", tvboxResidueBytes / (1024.0 * 1024.0))
-                LinkRow("清理 TVBox 历史残留（$mb）", ProfileIcons.reset, sub = "一键清扫旧版 TVBox JAR 写入的 .so、隔离笼与 Android/data 垃圾") {
-                    scope.launch {
-                        val r = ia.tvbox.purgeJarSandboxAndResidue()
-                        tvboxResidueBytes = ia.tvbox.jarSandboxBytes()
-                        val freed = String.format(Locale.US, "%.1f", r.freedBytes / (1024.0 * 1024.0))
-                        message = if (r.deletedFiles > 0) "已清理 ${r.deletedFiles} 个残留文件（释放 $freed MB）" else "已清理干净"
-                    }
-                }
-            }
-            RowDivider()
-            SwitchRow("启用苹果 CMS 采集站", ProfileIcons.server, "默认关闭；开启后在「插件」中管理采集站并在首页与搜索中显示", ia.settings.enableCMS) {
-                ia.settings.updateEnableCMS(it)
-            }
+
         }
         Group(if (ia.settings.enableCMS) "插件与采集站" else "插件") {
             LinkRow(
