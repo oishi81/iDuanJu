@@ -13,6 +13,95 @@ use std::collections::{HashMap, HashSet};
 use url::Url;
 
 const MACCMS_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const MACCMS_SHARE_UA: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
+
+static RE_M3U8_ABS: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#"(?i)https?://[^\s"'<>\\]+?\.m3u8[^\s"'<>\\]*"#).expect("valid m3u8 abs regex")
+});
+static RE_M3U8_QUOTED: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#"(?i)["']([^"']*?\.m3u8[^"']*?)["']"#).expect("valid m3u8 quoted regex")
+});
+/// File extension of a direct media URL (query/fragment ignored), or empty when it looks like an HTML page.
+fn direct_media_ext(url: &str) -> &'static str {
+    let path = url.split('#').next().unwrap_or(url);
+    let path = path.split('?').next().unwrap_or(path).to_ascii_lowercase();
+    for ext in [".m3u8", ".mp4", ".flv", ".mkv", ".webm", ".mov", ".ts"] {
+        if path.ends_with(ext) {
+            return ext;
+        }
+    }
+    ""
+}
+
+/// `true` when the URL points straight at a media file instead of a share/play web page.
+pub fn is_direct_media_url(url: &str) -> bool {
+    !direct_media_ext(url).is_empty()
+}
+
+/// Extracts the first playable `.m3u8` URL from a share/play page HTML
+/// (ffzy `const url = "/2026…/index.m3u8?sign=…"`, jsyun `const vid = 'https://…/index.m3u8'`, …).
+pub fn extract_m3u8_from_html(html: &str, page_url: &str) -> Option<String> {
+    let text = html.replace("\\/", "/");
+    if let Some(m) = RE_M3U8_ABS.find(&text) {
+        return Some(m.as_str().trim_end_matches(&['\\', '"', '\''][..]).to_string());
+    }
+    let base = Url::parse(page_url).ok()?;
+    for cap in RE_M3U8_QUOTED.captures_iter(&text) {
+        let raw = cap.get(1)?.as_str().trim();
+        if raw.is_empty() || raw.starts_with("data:") {
+            continue;
+        }
+        let candidate = if raw.starts_with("//") {
+            format!("https:{raw}")
+        } else {
+            raw.to_string()
+        };
+        if let Ok(joined) = base.join(&candidate) {
+            if matches!(joined.scheme(), "http" | "https") {
+                return Some(joined.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Resolves a MacCMS episode URL: direct media URLs pass through untouched, share/play web pages
+/// are fetched once and mined for the embedded `.m3u8` (falls back to the original URL on failure).
+pub async fn resolve_maccms_episode_url(url: &str) -> String {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || is_direct_media_url(trimmed) {
+        return trimmed.to_string();
+    }
+    let Ok(client) = maccms_client() else {
+        return trimmed.to_string();
+    };
+    let referer = Url::parse(trimmed)
+        .ok()
+        .and_then(|u| {
+            let host = u.host_str()?.to_string();
+            Some(format!("{}://{}/", u.scheme(), host))
+        })
+        .unwrap_or_default();
+    let mut req = client
+        .get(trimmed)
+        .header(reqwest::header::USER_AGENT, MACCMS_SHARE_UA);
+    if !referer.is_empty() {
+        req = req.header(reqwest::header::REFERER, referer);
+    }
+    let Ok(resp) = req.send().await else {
+        return trimmed.to_string();
+    };
+    if !resp.status().is_success() {
+        return trimmed.to_string();
+    }
+    let Ok(body) = resp.text().await else {
+        return trimmed.to_string();
+    };
+    if body.len() > (2 << 20) {
+        return trimmed.to_string();
+    }
+    extract_m3u8_from_html(&body, trimmed).unwrap_or_else(|| trimmed.to_string())
+}
 
 /// Cached parent `type_id` -> child `type_id`s per normalized MacCMS API URL.
 /// Many MacCMS v10 sites return empty `list` when querying a parent category (e.g. `电影` id=1, `type_pid=0`),
@@ -1004,6 +1093,20 @@ pub async fn maccms_detail(site: &MacCmsSite, vod_id: &str) -> Result<MediaDetai
             });
         }
     }
+    // Prefer direct `.m3u8` lines first so the default (index 0) line is playable without the
+    // share/play page resolution round-trip (e.g. 非凡 feifan / 极速 jsyun are HTML pages).
+    lines.sort_by_key(|l| {
+        if l.episodes
+            .iter()
+            .any(|e| is_direct_media_url(&e.id) && direct_media_ext(&e.id) == ".m3u8")
+        {
+            0
+        } else if l.episodes.iter().all(|e| is_direct_media_url(&e.id)) {
+            1
+        } else {
+            2
+        }
+    });
 
     Ok(MediaDetail {
         id: vod_id.to_string(),
@@ -1092,6 +1195,40 @@ fn extract_maccms_items(resp: &Value, plugin_id: &str) -> Vec<MediaItem> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extracts_m3u8_from_share_and_play_pages() {
+        // 非凡 feifan `/share/<hash>`: relative `const url = "/…/index.m3u8?sign=…"`
+        let ffzy = r#"<script>
+        const vid = "177540c7bcb8db31697b601642eac8d4";
+        const url = "/20260912/3053_177540c7/index.m3u8?sign=09c63ec4a3deb49fa9c395a165c605a6";
+        </script>"#;
+        assert_eq!(
+            extract_m3u8_from_html(ffzy, "https://vod.ffzy-bofang.com/share/177540c7bcb8db31697b601642eac8d4"),
+            Some("https://vod.ffzy-bofang.com/20260912/3053_177540c7/index.m3u8?sign=09c63ec4a3deb49fa9c395a165c605a6".to_string())
+        );
+        // 极速 jsyun `/play/<id>`: absolute `const vid = 'https://…/index.m3u8'`
+        let jsyun = "<script>\n        const vid = 'https://vv.jisuzyv.com/play/dBB1KLkd/index.m3u8';\n</script>";
+        assert_eq!(
+            extract_m3u8_from_html(jsyun, "https://vv.jisuzyv.com/play/dBB1KLkd"),
+            Some("https://vv.jisuzyv.com/play/dBB1KLkd/index.m3u8".to_string())
+        );
+        // Escaped slashes in JSON-ish payload
+        let escaped = r#"{"url":"https:\/\/cdn.example.com\/a\/index.m3u8?t=1"}"#;
+        assert_eq!(
+            extract_m3u8_from_html(escaped, "https://example.com/share/x"),
+            Some("https://cdn.example.com/a/index.m3u8?t=1".to_string())
+        );
+        assert_eq!(extract_m3u8_from_html("<html>no video here</html>", "https://example.com/p"), None);
+    }
+
+    #[test]
+    fn direct_media_detection_ignores_query_and_fragment() {
+        assert!(is_direct_media_url("https://cdn.example.com/a/index.m3u8?sign=abc"));
+        assert!(is_direct_media_url("https://cdn.example.com/a.mp4#t=10"));
+        assert!(!is_direct_media_url("https://vod.ffzy-bofang.com/share/177540c7"));
+        assert!(!is_direct_media_url("https://vv.jisuzyv.com/play/dBB1KLkd"));
+    }
 
     #[test]
     fn normalize_strips_transient_maccms_params() {

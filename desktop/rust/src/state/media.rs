@@ -1070,7 +1070,18 @@ impl CoreEngine {
                 .any(|p| p.id == pid && p.manifest.kind == PluginType::Live)
         };
         if !is_live_plugin && (ep_id.starts_with("http://") || ep_id.starts_with("https://")) {
-            let fmt = if ep_id.to_ascii_lowercase().contains(".m3u8") {
+            // MacCMS share/play pages (e.g. 非凡 feifan, 极速 jsyun) are HTML pages that embed the
+            // real `.m3u8`; resolve them once before handing the URL to the player.
+            let is_cms_site = {
+                let s = self.store.read();
+                s.state.maccms_sites.iter().any(|site| site.key == pid)
+            };
+            let stream_url = if is_cms_site && !crate::maccms_tvbox::is_direct_media_url(ep_id) {
+                crate::maccms_tvbox::resolve_maccms_episode_url(ep_id).await
+            } else {
+                ep_id.to_string()
+            };
+            let fmt = if stream_url.to_ascii_lowercase().contains(".m3u8") {
                 "hls"
             } else {
                 "mp4"
@@ -1078,8 +1089,8 @@ impl CoreEngine {
             return Ok(json!(PlayResult {
                 streams: vec![StreamItem {
                     name: "默认画质".into(),
-                    url: ep_id.to_string(),
-                    proxied_url: Some(ep_id.to_string()),
+                    url: stream_url.clone(),
+                    proxied_url: Some(stream_url),
                     format: fmt.into(),
                     headers: HashMap::new(),
                     key: None,

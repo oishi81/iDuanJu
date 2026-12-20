@@ -291,7 +291,9 @@ class _DramaDetailScreenState extends State<DramaDetailScreen> {
                                                           Text(
                                                             historyItem != null
                                                                 ? '继续第 ${historyItem.ep} 集'
-                                                                : (eps.isEmpty ? '正在获取分集…' : '立即播放'),
+                                                                : (eps.isEmpty
+                                                                    ? (ctrl.loadingDetail ? '正在获取分集…' : '暂无可用线路')
+                                                                    : '立即播放'),
                                                             style: TextStyle(
                                                               color: eps.isEmpty ? c.tertiary : c.bg,
                                                               fontSize: 14.5,
