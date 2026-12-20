@@ -1226,6 +1226,17 @@ impl CoreEngine {
                 .await
                 {
                     Ok((u, lx_headers)) => {
+                        if !lx_url_playable(&u, &lx_headers).await {
+                            self.push_log(
+                                "music",
+                                "LX",
+                                &format!(
+                                    "洛雪音源 [{}] 返回的直链不可播（404/超时），继续尝试下一个音源",
+                                    lx.name
+                                ),
+                            );
+                            continue;
+                        }
                         let proxied_url =
                             if lx_headers.is_empty() && !crate::net_proxy::should_proxy_external_streams() {
                                 Some(u.clone())
@@ -1519,6 +1530,9 @@ impl CoreEngine {
                     let (u, hdrs) = invoke_lx_source(lx.script.clone(), pc, si, lq.clone())
                         .await
                         .ok()?;
+                    if !lx_url_playable(&u, &hdrs).await {
+                        return None;
+                    }
                     Some((lx, lq, u, hdrs))
                 }
             });
@@ -2049,5 +2063,50 @@ impl CoreEngine {
             "removed": removed,
             "playlists": s.state.music_local_playlists
         }))
+    }
+}
+
+/// 快速探测音频直链是否真的可播：只请求前 1 字节（Range），不整段下载。
+/// 判据：HTTP 2xx 且不是 HTML / JSON 错误页；超时、连接失败、4xx/5xx 一律视为不可播。
+/// 用来避免「洛雪音源解析出一个死链就直接返回，其他音源再也不试」的情况。
+async fn lx_url_playable(url: &str, headers: &HashMap<String, String>) -> bool {
+    if !is_safe_playback_url(url, true) {
+        return false;
+    }
+    let Ok(client) = crate::net_proxy::apply_proxy_policy(
+        reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(4))
+            .timeout(std::time::Duration::from_secs(8)),
+    )
+    .build()
+    else {
+        return true;
+    };
+    let mut req = client
+        .get(url)
+        .header(reqwest::header::RANGE, "bytes=0-0")
+        .header(reqwest::header::ACCEPT, "*/*");
+    for (k, v) in headers {
+        if let (Ok(name), Ok(val)) = (
+            reqwest::header::HeaderName::from_bytes(k.as_bytes()),
+            reqwest::header::HeaderValue::from_str(v),
+        ) {
+            req = req.header(name, val);
+        }
+    }
+    match req.send().await {
+        Ok(resp) => {
+            if !resp.status().is_success() {
+                return false;
+            }
+            let ct = resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            !(ct.contains("text/html") || ct.contains("application/json"))
+        }
+        Err(_) => false,
     }
 }

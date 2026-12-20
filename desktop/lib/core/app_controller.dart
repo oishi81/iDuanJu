@@ -299,7 +299,7 @@ class AppController extends ChangeNotifier {
   List<AppReleaseInfo> releaseList = const [];
   bool isInstalledWindows = false;
   String? installingReleaseTag;
-  String get appVersion => (core?.appVersion.isNotEmpty ?? false) ? core!.appVersion : '1.0.40';
+  String get appVersion => (core?.appVersion.isNotEmpty ?? false) ? core!.appVersion : '1.0.41';
   final Map<String, Future<bool>> _inflightDomainAuth = {};
   final Map<String, DateTime> _deniedDomainAuthUntil = {};
   Future<void> _domainDialogSerial = Future.value();
@@ -370,6 +370,13 @@ class AppController extends ChangeNotifier {
   bool musicMuted = false;
   DateTime? _musicInterruptedAt;
   bool _musicWasPlayingBeforeVideo = false;
+  /// 音乐播放自愈：本次尝试已失败的直链（避免反复撞同一条死链）
+  final Set<String> _musicFailedUrls = {};
+  String _musicActiveUrl = '';
+  int _musicPlayGen = 0;
+  int _musicAutoSkipStreak = 0;
+  bool _musicHealing = false;
+  Timer? _musicPlayWatchdog;
   final Map<String, DateTime> _lastCloudReportByKey = {};
   String _lastForcedReportSig = '';
   DateTime? _lastForcedReportAt;
@@ -499,6 +506,7 @@ class AppController extends ChangeNotifier {
       musicPlayer.stream.playing.listen((p) {
         if (_disposed) return;
         musicPlaying = p;
+        if (p) _musicAutoSkipStreak = 0;
         notifyListeners();
       }),
     );
@@ -527,6 +535,14 @@ class AppController extends ChangeNotifier {
             playNextMusic();
           }
         }
+      }),
+    );
+    _subs.add(
+      musicPlayer.stream.error.listen((err) {
+        if (_disposed) return;
+        final msg = err.trim();
+        if (msg.isEmpty) return;
+        unawaited(handleMusicPlaybackFailure('播放连接异常：$msg'));
       }),
     );
     _subs.add(

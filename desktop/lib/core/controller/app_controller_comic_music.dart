@@ -470,6 +470,11 @@ extension AppControllerComicMusicExt on AppController {
       }
     }
     currentTrack = track;
+    _musicPlayGen++;
+    final gen = _musicPlayGen;
+    _musicPlayWatchdog?.cancel();
+    _musicFailedUrls.clear();
+    _musicActiveUrl = '';
     currentLyricsLrc = '';
     currentLyricsTrans = '';
     currentLyricsSource = '';
@@ -483,6 +488,7 @@ extension AppControllerComicMusicExt on AppController {
         'track': track.toJson(),
         'quality': settings.musicPreferredQuality,
       }) as Map<String, dynamic>;
+      if (gen != _musicPlayGen) return;
       final url = (res['proxiedUrl'] ?? res['url'] ?? '').toString();
       if (url.isEmpty) throw const RpcException('E_PLAY', '未能解析歌曲直链');
       currentAudioQuality = (res['quality'] ?? '').toString();
@@ -506,9 +512,7 @@ extension AppControllerComicMusicExt on AppController {
         }
       }
 
-      await videoPlayer.pause();
-      await _applyMusicEqPreset(settings.musicEqPreset);
-      await musicPlayer.open(Media(url));
+      await _openMusicStream(url, gen);
       notifyListeners();
 
       // Fetch synced lyrics from native plugin first, then LRCLIB fallback
@@ -530,8 +534,75 @@ extension AppControllerComicMusicExt on AppController {
           })
           .catchError((_) {});
     } catch (e) {
+      if (gen != _musicPlayGen) return;
       showToast('播放歌曲失败：$e');
+      await _autoAdvanceMusicAfterFailure(track);
     }
+  }
+
+  /// 打开音频直链，并启动「打开后迟迟没开始播放」的看门狗（防死链静默卡住）。
+  Future<void> _openMusicStream(String url, int gen) async {
+    _musicActiveUrl = url;
+    await videoPlayer.pause();
+    await _applyMusicEqPreset(settings.musicEqPreset);
+    await musicPlayer.open(Media(url));
+    _musicPlayWatchdog?.cancel();
+    _musicPlayWatchdog = Timer(const Duration(seconds: 12), () {
+      if (_disposed || gen != _musicPlayGen) return;
+      if (musicPlaying || musicPosition > Duration.zero) return;
+      unawaited(handleMusicPlaybackFailure('长时间未能开始播放'));
+    });
+  }
+
+  /// 当前歌曲播放失败时的自动兜底：
+  /// 1) 记下失败直链；2) 依次尝试其他已启用音源（music.alternatives）；
+  /// 3) 其它音源也不可用则自动跳到下一首（整张歌单都失败则停止并提示）。
+  Future<void> handleMusicPlaybackFailure(String reason) async {
+    if (_disposed || core == null) return;
+    if (_musicHealing || currentTrack == null) return;
+    final track = currentTrack!;
+    final gen = _musicPlayGen;
+    _musicHealing = true;
+    _musicPlayWatchdog?.cancel();
+    if (_musicActiveUrl.isNotEmpty) _musicFailedUrls.add(_musicActiveUrl);
+    List<Map<String, dynamic>> alts = const [];
+    try {
+      alts = await fetchMusicAlternatives(track);
+    } catch (_) {
+      alts = const [];
+    } finally {
+      _musicHealing = false;
+    }
+    if (_disposed || gen != _musicPlayGen) return;
+    for (final alt in alts) {
+      final url = (alt['proxiedUrl'] ?? alt['url'] ?? '').toString();
+      if (url.isEmpty || _musicFailedUrls.contains(url)) continue;
+      currentAudioQuality = (alt['quality'] ?? '').toString();
+      currentAudioSource = (alt['sourceLabel'] ?? currentAudioSource).toString();
+      _musicPlayGen++;
+      final altGen = _musicPlayGen;
+      notifyListeners();
+      showToast('「${track.title}」$reason，已自动切换音源：$currentAudioSource');
+      await _openMusicStream(url, altGen);
+      return;
+    }
+    await _autoAdvanceMusicAfterFailure(track);
+  }
+
+  /// 一首歌彻底无源可用时自动跳到下一首；连续整张歌单都失败则停止，避免无限循环。
+  Future<void> _autoAdvanceMusicAfterFailure(MusicTrack failed) async {
+    if (musicQueue.length <= 1) {
+      showToast('「${failed.title}」暂无可用音源');
+      return;
+    }
+    _musicAutoSkipStreak++;
+    if (_musicAutoSkipStreak >= musicQueue.length) {
+      _musicAutoSkipStreak = 0;
+      showToast('歌单内连续 ${musicQueue.length} 首都无法播放，已停止自动跳过');
+      return;
+    }
+    showToast('「${failed.title}」暂无可用音源，自动播放下一首');
+    await playNextMusic();
   }
 
   Future<List<Map<String, dynamic>>> fetchMusicAlternatives(MusicTrack track) async {
@@ -564,9 +635,9 @@ extension AppControllerComicMusicExt on AppController {
     final resumePos = musicPosition;
     currentAudioQuality = (alt['quality'] ?? '').toString();
     currentAudioSource = (alt['sourceLabel'] ?? currentAudioSource).toString();
-    await videoPlayer.pause();
-    await _applyMusicEqPreset(settings.musicEqPreset);
-    await musicPlayer.open(Media(url));
+    _musicPlayGen++;
+    _musicFailedUrls.clear();
+    await _openMusicStream(url, _musicPlayGen);
     if (resumePos.inMilliseconds > 1500) {
       await Future.delayed(const Duration(milliseconds: 220));
       await musicPlayer.seek(resumePos);
@@ -592,9 +663,9 @@ extension AppControllerComicMusicExt on AppController {
         if (url.isNotEmpty) {
           currentAudioQuality = (res['quality'] ?? '').toString();
           currentAudioSource = (res['actualSource'] ?? sourceName).toString();
-          await videoPlayer.pause();
-          await _applyMusicEqPreset(settings.musicEqPreset);
-          await musicPlayer.open(Media(url));
+          _musicPlayGen++;
+          _musicFailedUrls.clear();
+          await _openMusicStream(url, _musicPlayGen);
           if (resumePos.inMilliseconds > 1500) {
             await Future.delayed(const Duration(milliseconds: 220));
             await musicPlayer.seek(resumePos);
@@ -657,9 +728,9 @@ extension AppControllerComicMusicExt on AppController {
         if (url.isNotEmpty) {
           currentAudioQuality = (res['quality'] ?? '').toString();
           currentAudioSource = (res['actualSource'] ?? currentAudioSource).toString();
-          await videoPlayer.pause();
-          await _applyMusicEqPreset(settings.musicEqPreset);
-          await musicPlayer.open(Media(url));
+          _musicPlayGen++;
+          _musicFailedUrls.clear();
+          await _openMusicStream(url, _musicPlayGen);
           if (resumePos.inMilliseconds > 1500) {
             await Future.delayed(const Duration(milliseconds: 220));
             await musicPlayer.seek(resumePos);
@@ -713,6 +784,8 @@ extension AppControllerComicMusicExt on AppController {
       musicDuration = Duration.zero;
       musicPositionNotifier.value = Duration.zero;
       musicDurationNotifier.value = Duration.zero;
+      _musicPlayGen++;
+      _musicPlayWatchdog?.cancel();
       musicPlayer.stop();
     } else if (removingCurrent) {
       final nextIdx = index.clamp(0, musicQueue.length - 1);
@@ -745,6 +818,8 @@ extension AppControllerComicMusicExt on AppController {
     musicPositionNotifier.value = Duration.zero;
     musicDurationNotifier.value = Duration.zero;
     musicNowPlayingOpen = false;
+    _musicPlayGen++;
+    _musicPlayWatchdog?.cancel();
     musicPlayer.stop();
     notifyListeners();
   }

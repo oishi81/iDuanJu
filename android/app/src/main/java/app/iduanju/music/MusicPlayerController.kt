@@ -127,6 +127,7 @@ class MusicPlayerController(
 
     private var currentStreamUrl: String = ""
     private var failureRetryCount = 0
+    private var autoSkipStreak = 0
     private var previewUpgradedTrackId: String? = null
 
     private var exo: ExoPlayer? = null
@@ -198,6 +199,7 @@ class MusicPlayerController(
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
                 if (playing) {
+                    autoSkipStreak = 0
                     runCatching { appCtx.startService(Intent(appCtx, MusicPlaybackService::class.java)) }
                     startPoller()
                 } else {
@@ -259,15 +261,11 @@ class MusicPlayerController(
                         if (fb != null && currentTrack?.id == track.id) {
                             loadResolved(fb, track, isRetry = true)
                         } else if (currentTrack?.id == track.id) {
-                            isLoading = false
-                            isPlaying = false
-                            statusMessage = "当前流播放异常，请点「换源」切换线路"
+                            autoAdvanceAfterFailure(track, "当前流播放异常")
                         }
                     }
                 } else {
-                    isLoading = false
-                    isPlaying = false
-                    statusMessage = "当前流播放异常，请点「换源」或在「我的 → 音乐与音源设置」登录音源"
+                    autoAdvanceAfterFailure(track, "当前流播放异常")
                 }
             }
         })
@@ -386,6 +384,24 @@ class MusicPlayerController(
         }
         currentIndex = nextIdx
         startTrack(queue[nextIdx])
+    }
+
+    /// 一首歌所有音源都不可用时自动跳下一首；整张歌单连续失败则停止，避免死循环。
+    private fun autoAdvanceAfterFailure(track: MusicTrack, message: String) {
+        isLoading = false
+        isPlaying = false
+        if (queue.size <= 1) {
+            statusMessage = "$message，请点「换源」或在「我的 → 音乐与音源设置」登录音源"
+            return
+        }
+        autoSkipStreak++
+        if (autoSkipStreak >= queue.size) {
+            autoSkipStreak = 0
+            statusMessage = "歌单内连续 ${queue.size} 首都无法播放，已停止自动跳过"
+            return
+        }
+        nextTrack(userInitiated = false)
+        statusMessage = "「${track.title}」无可用音源，已自动跳过"
     }
 
     fun previousTrack() {
@@ -658,9 +674,7 @@ class MusicPlayerController(
                     backgroundCacheIfEligible(resolved.url, resolved.headers, track)
                 }
             } else {
-                isLoading = false
-                isPlaying = false
-                statusMessage = "当前源暂不可播，请点「换源」切换线路"
+                autoAdvanceAfterFailure(track, "当前源暂不可播")
             }
         }
     }
