@@ -374,6 +374,7 @@ object LXMusicRuntime {
         track: MusicTrack,
         preferredQuality: MusicAudioQuality,
         requireEnabled: Boolean = true,
+        budgetMs: Long = 15_000,
     ): MusicProviderHub.ResolvedAudio? = withContext(Dispatchers.IO) {
         val lxKey = lxSourceKey(track) ?: return@withContext null
         if (requireEnabled && !cfg.enabled) return@withContext null
@@ -386,9 +387,14 @@ object LXMusicRuntime {
         for (q in tiers) {
             batch.put(JSONObject().put("quality", q).put("payload", JSONObject(buildPayload(lxKey, "musicUrl", track, q))))
         }
-        // 预算 10s：首档 flac 通常 1~3s 就能拿到链接；档位试完由 JS 侧按 deadline 收尾，
-        // 剩余时间留给 API 侧 14s 的兜底。整段超时放到 26s（此前 22s 在 6 档串行时必被掐断）。
-        val res = runCatching { runJS(cfg.script, meta, "globalThis.__lxDispatchFirst($batch, 10000)", timeoutSec = 26) }.getOrNull()
+        // 预算：首档 flac 通常 1~3s 就能拿到链接；档位试完由 JS 侧按 deadline 收尾。
+        // 10s 对安妮这类「通用网关失败再回退酷我」的脚本不够（实测 8~15s）→ 放宽到 15s。
+        // 整段超时按 budgetMs + 8s 兜底，上限 30s。
+        val jsDeadlineMs = budgetMs.coerceIn(4_000L, 15_000L)
+        val hardTimeoutSec = ((budgetMs + 8_000L) / 1000L).coerceIn(8L, 30L)
+        val res = runCatching {
+            runJS(cfg.script, meta, "globalThis.__lxDispatchFirst($batch, $jsDeadlineMs)", timeoutSec = hardTimeoutSec)
+        }.getOrNull()
         if (res is JSONObject) {
             val q = res.optString("quality")
             val rawResult = res.opt("result")
@@ -399,16 +405,58 @@ object LXMusicRuntime {
         null
     }
 
+    /// 快速探测音频直链是否真的可播：只请求 0~0 字节（Range），不整段下载。
+    /// 判据：HTTP 2xx 且 Content-Type 不是 HTML / JSON 错误页（网易云外链对翻唱会 200 返回 404 页面）。
+    /// 桌面端同名逻辑见 rust/src/state/music.rs::lx_url_playable；安卓此前没有，死链会直接交给
+    /// ExoPlayer 干等到超时才报错（表现就是「等很久然后说源不可用」）。
+    private val probeClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(6, TimeUnit.SECONDS)
+        .callTimeout(9, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+
+    fun isPlayable(url: String, headers: Map<String, String>): Boolean {
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return false
+        val host = runCatching { URI(url).host ?: "" }.getOrDefault("")
+        if (isBlockedHost(host)) return false
+        val req = Request.Builder().url(url)
+            .header("Range", "bytes=0-0")
+            .header("Accept", "*/*")
+        headers.forEach { (k, v) -> runCatching { req.header(k, v) } }
+        val resp = runCatching { probeClient.newCall(req.build()).execute() }.getOrNull() ?: return false
+        resp.use { r ->
+            if (!r.isSuccessful) return false
+            val ct = (r.header("Content-Type") ?: "").lowercase(Locale.ROOT)
+            if (ct.contains("text/html") || ct.contains("application/json")) return false
+            val body = runCatching { r.peekBody(1).bytes() }.getOrDefault(ByteArray(0))
+            return body.isNotEmpty()
+        }
+    }
+
     suspend fun resolveAudio(
         track: MusicTrack,
         preferredQuality: MusicAudioQuality,
         sources: List<LXMusicSourceConfig>,
         excludingUrl: String = "",
+        totalBudgetMs: Long = 35_000,
     ): MusicProviderHub.ResolvedAudio? = withContext(Dispatchers.IO) {
         if (sources.isEmpty()) return@withContext null
+        val deadline = System.currentTimeMillis() + totalBudgetMs
         for (cfg in sources) {
-            val resolved = resolveFromSource(cfg, track, preferredQuality, requireEnabled = true) ?: continue
+            val remaining = deadline - System.currentTimeMillis()
+            if (remaining < 5_000) break
+            val resolved = resolveFromSource(
+                cfg, track, preferredQuality,
+                requireEnabled = true,
+                budgetMs = minOf(remaining, 15_000L),
+            ) ?: continue
             if (excludingUrl.isNotBlank() && resolved.url == excludingUrl) continue
+            // 探一字节确认真能出音频，探不通就换下一个音源（否则会把死链交给播放器干等）
+            if (!isPlayable(resolved.url, resolved.headers)) {
+                android.util.Log.w("LXMusic", "音源「${cfg.name}」返回的直链不可播，继续下一个：${resolved.url.take(90)}")
+                continue
+            }
             return@withContext resolved
         }
         null
