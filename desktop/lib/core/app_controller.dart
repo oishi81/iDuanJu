@@ -241,6 +241,8 @@ class AppController extends ChangeNotifier {
   bool videoFirstFrameReady = false;
   bool usingSoftwareFallback = false;
   String? playerError;
+  /// 用户手动关掉「播放失败」浮层后置位：本次播放的后续 mpv 报错/黑屏 watchdog 不再重复弹窗。
+  bool videoErrorDismissed = false;
   String? activeLiveChannelTitle;
   int _playGen = 0;
   bool _openingVideo = false;
@@ -297,7 +299,7 @@ class AppController extends ChangeNotifier {
   List<AppReleaseInfo> releaseList = const [];
   bool isInstalledWindows = false;
   String? installingReleaseTag;
-  String get appVersion => (core?.appVersion.isNotEmpty ?? false) ? core!.appVersion : '1.0.39';
+  String get appVersion => (core?.appVersion.isNotEmpty ?? false) ? core!.appVersion : '1.0.40';
   final Map<String, Future<bool>> _inflightDomainAuth = {};
   final Map<String, DateTime> _deniedDomainAuthUntil = {};
   Future<void> _domainDialogSerial = Future.value();
@@ -588,7 +590,7 @@ class AppController extends ChangeNotifier {
     );
     _subs.add(
       videoPlayer.stream.error.listen((err) {
-        if (_disposed) return;
+        if (_disposed || videoErrorDismissed) return;
         final trimmed = err.trim();
         if (trimmed.isEmpty) return;
         // Ignore benign decoder probe messages once video is actively playing past 1s
@@ -773,11 +775,18 @@ class AppController extends ChangeNotifier {
 
   static String formatPlaybackFailureMessage(String rawErr, {String? proxyReason}) {
     final trimmed = rawErr.trim();
+    final lower = trimmed.toLowerCase();
+    // mpv / libavformat 的底层报错（如 `tcp:ffurl_read returned 0x…`、`Failed to open https://…`）太生涩，补一句人话提示
+    final hint = (lower.contains('ffurl_read') || lower.contains('ffurl_open') || lower.contains('averror'))
+        ? '播放连接被服务器断开，链接可能已失效'
+        : lower.startsWith('failed to open')
+            ? '无法打开该集播放地址，链接可能已失效或被站点限制'
+            : '';
     final reason = proxyReason?.trim();
     if (reason != null && reason.isNotEmpty) {
       return '播放失败：$reason（$trimmed）';
     }
-    return '播放失败：$trimmed';
+    return hint.isEmpty ? '播放失败：$trimmed' : '播放失败：$hint\n$trimmed';
   }
 
   void _flushPendingOpenError(int gen) {
@@ -1005,6 +1014,7 @@ class AppController extends ChangeNotifier {
     usingSoftwareFallback = false;
     activePlayResult = null;
     playerError = null;
+    videoErrorDismissed = false;
     _prebufferScheduledGen = -1;
     _advancingFromCompletion = false;
     _lastKnownVideoDurationSec = 0.0;

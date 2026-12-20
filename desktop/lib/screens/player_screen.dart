@@ -974,6 +974,16 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                   style: TextStyle(color: c.text, fontSize: 12.5, fontWeight: FontWeight.w600),
                                 ),
                               ),
+                              const SizedBox(width: 8),
+                              YMControlSurface(
+                                radius: 999,
+                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                                onTap: ctrl.dismissPlayerError,
+                                child: Text(
+                                  '关闭',
+                                  style: TextStyle(color: c.tertiary, fontSize: 12.5, fontWeight: FontWeight.w600),
+                                ),
+                              ),
                             ],
                           ),
                         ],

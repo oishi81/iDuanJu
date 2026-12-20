@@ -563,6 +563,21 @@ extension AppControllerPlaybackExt on AppController {
     }
   }
 
+  /// 关闭「播放失败」浮层（不改变当前播放进度/线路选择）。
+  /// 同时把本次播放的后续 watchdog / mpv 错误静音，避免弹窗关掉后马上又弹回来。
+  void dismissPlayerError() {
+    if (playerError == null) return;
+    playerError = null;
+    videoErrorDismissed = true;
+    playerBuffering = false;
+    loadingPlayer = false;
+    _openingVideo = false;
+    _awaitingOpenResult = false;
+    _pendingOpenError = null;
+    _blackScreenWatchdog?.cancel();
+    notifyListeners();
+  }
+
   Future<void> retryPlayback({bool forceSoftware = false}) async {
     if (activeDetail != null && !AppController.isDirectPluginId(activeDetail!.pluginId)) {
       await playEpisode(activeLineIndex, activeEpisodeIndex, bypassCache: true, forceSoftware: forceSoftware);
@@ -575,6 +590,7 @@ extension AppControllerPlaybackExt on AppController {
       videoFirstFrameReady = false;
       playerBuffering = true;
       playerError = null;
+      videoErrorDismissed = false;
       usingSoftwareFallback = forceSoftware;
       notifyListeners();
       await videoPlayer.stop();
