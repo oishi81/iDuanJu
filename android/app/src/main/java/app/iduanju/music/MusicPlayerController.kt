@@ -391,7 +391,7 @@ class MusicPlayerController(
         isLoading = false
         isPlaying = false
         if (queue.size <= 1) {
-            statusMessage = "$message，请点「换源」或在「我的 → 音乐与音源设置」登录音源"
+            statusMessage = "$message（当前队列只有这一首，没有下一首可跳），请点「换源」或换个歌单播放"
             return
         }
         autoSkipStreak++
