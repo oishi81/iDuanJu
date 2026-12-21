@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -39,6 +40,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Cancel
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -66,6 +68,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -94,6 +97,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.iduanju.IdjApp
 import app.iduanju.ui.LocalNavigate
+import app.iduanju.ui.components.GlassToast
 import app.iduanju.ui.components.GlassPullToRefresh
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -2688,6 +2692,7 @@ internal fun CodaTrackRow(
     val isCurrent = player.currentTrack?.id == track.id
     val fav = store.isFavorite(track)
     var menuOpen by remember { mutableStateOf(false) }
+    var showAddToPlaylist by remember { mutableStateOf(false) }
 
     val artSide = if (dense) 44.dp else 48.dp
     val artRadius = if (dense) 7.dp else 9.dp
@@ -2807,6 +2812,14 @@ internal fun CodaTrackRow(
                         },
                     )
                     DropdownMenuItem(
+                        text = { Text("收藏到本机歌单") },
+                        leadingIcon = { Icon(Icons.Rounded.LibraryMusic, null, Modifier.size(18.dp)) },
+                        onClick = {
+                            menuOpen = false
+                            showAddToPlaylist = true
+                        },
+                    )
+                    DropdownMenuItem(
                         text = { Text("打开全屏播放") },
                         leadingIcon = { Icon(Icons.Rounded.PlayCircleOutline, null, Modifier.size(18.dp)) },
                         onClick = {
@@ -2829,6 +2842,10 @@ internal fun CodaTrackRow(
             }
         }
 
+        if (showAddToPlaylist) {
+            CodaAddToPlaylistDialog(track = track, onDismiss = { showAddToPlaylist = false })
+        }
+
         if (showDivider) {
             val startIndent = artSide + 12.dp + if (rank != null) 36.dp else 0.dp
             HorizontalDivider(
@@ -2838,4 +2855,132 @@ internal fun CodaTrackRow(
             )
         }
     }
+}
+
+// ==================== Coda Add-To-Local-Playlist Dialog ====================
+
+@Composable
+internal fun CodaAddToPlaylistDialog(
+    track: MusicTrack,
+    onDismiss: () -> Unit,
+) {
+    val store = IdjApp.instance.musicStore
+    val playlists = store.playlists
+    var draftName by remember { mutableStateOf("") }
+
+    fun addToPlaylist(pl: MusicPlaylist) {
+        val alreadyIn = pl.tracks.any { it.id == track.id }
+        if (!alreadyIn) store.addTrack(track, pl.id)
+        GlassToast.show(if (alreadyIn) "歌曲已在「${pl.name}」中" else "已收藏到本机歌单「${pl.name}」")
+        onDismiss()
+    }
+
+    fun createAndAdd() {
+        val clean = draftName.trim()
+        if (clean.isEmpty()) {
+            GlassToast.show("请输入新歌单名称")
+            return
+        }
+        val existing = store.playlists.firstOrNull { it.name == clean }
+        if (existing != null) {
+            addToPlaylist(existing)
+            return
+        }
+        val created = store.createPlaylist(clean, listOf(track))
+        GlassToast.show("已创建「${created.name}」并加入歌曲")
+        onDismiss()
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = CodaTheme.surface,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text("收藏到本机歌单", color = CodaTheme.fg, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    text = track.title + if (track.artist.isNotBlank()) " · ${track.artist}" else "",
+                    color = CodaTheme.secondary,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = draftName,
+                        onValueChange = { draftName = it },
+                        placeholder = { Text("新建歌单名称并直接加入…", fontSize = 13.sp) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { createAndAdd() }) {
+                        Text("新建并加入", color = CodaTheme.accent, fontWeight = FontWeight.Bold)
+                    }
+                }
+                HorizontalDivider(thickness = 0.6.dp, color = CodaTheme.divider)
+                if (playlists.isEmpty()) {
+                    Text(
+                        text = "暂无本机歌单，在上方输入名称即可新建并加入",
+                        fontSize = 12.5.sp,
+                        color = CodaTheme.secondary,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 280.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        items(playlists, key = { it.id }) { pl ->
+                            val alreadyIn = pl.tracks.any { it.id == track.id }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { addToPlaylist(pl) }
+                                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(CodaTheme.fill),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Rounded.LibraryMusic, null, tint = CodaTheme.accent, modifier = Modifier.size(18.dp))
+                                }
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = pl.name,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = CodaTheme.fg,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text("${pl.tracks.size} 首歌曲", fontSize = 11.5.sp, color = CodaTheme.secondary)
+                                }
+                                Icon(
+                                    imageVector = if (alreadyIn) Icons.Rounded.CheckCircle else Icons.Rounded.Add,
+                                    contentDescription = null,
+                                    tint = if (alreadyIn) CodaTheme.accent else CodaTheme.tertiary,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("关闭", color = CodaTheme.secondary) }
+        },
+    )
 }

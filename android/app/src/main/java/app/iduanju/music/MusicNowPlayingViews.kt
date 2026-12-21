@@ -57,6 +57,7 @@ import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
@@ -1524,6 +1525,7 @@ private fun CodaMoreMenuButton(
     onOpenAlbum: () -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    var showAddToPlaylist by remember { mutableStateOf(false) }
     Box {
         Box(
             modifier = Modifier
@@ -1573,7 +1575,15 @@ private fun CodaMoreMenuButton(
                     onClick = { expanded = false; onOpenAlbum() },
                 )
             }
+            DropdownMenuItem(
+                text = { Text("收藏到本机歌单") },
+                leadingIcon = { Icon(Icons.Rounded.LibraryMusic, null, Modifier.size(18.dp)) },
+                onClick = { expanded = false; showAddToPlaylist = true },
+            )
         }
+    }
+    if (showAddToPlaylist) {
+        CodaAddToPlaylistDialog(track = track, onDismiss = { showAddToPlaylist = false })
     }
 }
 
