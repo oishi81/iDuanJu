@@ -22,6 +22,8 @@ permissions:
 jobs:
   ios:
     name: build unsigned iOS IPA
+    # 2026-12-22 起默认不编 iOS（用户用不上）；需要时把 if 改回 true
+    if: false
     runs-on: xcode-27
     timeout-minutes: 90
     steps:
@@ -123,6 +125,8 @@ jobs:
 
   desktop-macos:
     name: build PC macOS DMG
+    # 2026-12-22 起默认不编 macOS arm64 DMG（用户用不上 + arm64 runner 池常无容量）；要恢复改回 true
+    if: false
     runs-on: macos-15
     timeout-minutes: 60
     steps:
@@ -340,7 +344,7 @@ jobs:
 
   publish:
     name: verify and publish GitHub Release
-    needs: [ios, apk, desktop-macos, desktop-macos-intel, desktop-windows]
+    needs: [apk, desktop-macos-intel, desktop-windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -352,14 +356,6 @@ jobs:
         with:
           ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 0
-      - uses: actions/download-artifact@v4
-        with:
-          name: ios-unsigned
-          path: dist/ios
-      - uses: actions/download-artifact@v4
-        with:
-          name: desktop-macos
-          path: dist/desktop-macos
       - uses: actions/download-artifact@v4
         with:
           name: desktop-macos-intel
@@ -385,7 +381,7 @@ jobs:
         shell: bash
         run: |
           python3 - <<'PY'
-          import hashlib, os, pathlib, plistlib, re, zipfile
+          import hashlib, os, pathlib, re, zipfile
 
           pushed_tag = os.environ['PUSHED_TAG'].strip()
           assert re.fullmatch(r'v[0-9][0-9A-Za-z._-]{0,60}', pushed_tag), f'Unexpected tag: {pushed_tag}'
@@ -396,24 +392,7 @@ jobs:
           assert m, f'Unexpected APK package/version: {badging[:300]}'
           android_code, android_version = m.groups()
 
-          ipa_files = list(pathlib.Path('dist/ios').glob('*.ipa'))
-          assert len(ipa_files) == 1, f'Expected one IPA, found {ipa_files}'
-          ipa = ipa_files[0]
-          with zipfile.ZipFile(ipa) as archive:
-              assert archive.testzip() is None, 'Corrupt IPA'
-              info = plistlib.loads(archive.read('Payload/STV.app/Info.plist'))
-              assert info['CFBundleIdentifier'] == 'com.local.STV'
-              assert 'iPhoneOS' in info['CFBundleSupportedPlatforms']
-              dtsdk = info.get('DTSDKName', '')
-              sdk_m = re.fullmatch(r'iphoneos(\d+)\.(\d+)(?:\.\d+)?', dtsdk)
-              assert sdk_m and (int(sdk_m.group(1)), int(sdk_m.group(2))) >= (27, 1), (
-                  f'Expected iOS 27.1+ SDK for native iPhone Duo support, got DTSDKName={dtsdk!r}'
-              )
-              assert archive.getinfo('Payload/STV.app/STV').file_size > 0
-          ios_version, ios_build = info['CFBundleShortVersionString'], info['CFBundleVersion']
-          assert re.fullmatch(r'\d+\.\d+(?:\.\d+)?', ios_version)
-          assert re.fullmatch(r'\d+', ios_build)
-
+          # 2026-12-22 起发布只含 Android APK + Windows + macOS Intel DMG；iOS 与 macOS arm64 不再构建
           suffix_match = re.match(r'^v\d+(?:\.\d+)*(?:b\d+)?-([a-zA-Z0-9][a-zA-Z0-9._-]*)$', pushed_tag)
           suffix = suffix_match.group(1) if suffix_match else ''
           suffix_dash = f'-{suffix}' if suffix else ''
@@ -421,17 +400,11 @@ jobs:
           stage = pathlib.Path('dist/release')
           stage.mkdir(parents=True, exist_ok=True)
 
-          ipa_dest = stage / ipa.name
-          ipa.rename(ipa_dest)
-
           apk_dest = stage / f'iDuanJu-{android_version}{suffix_dash}-android.apk'
           pathlib.Path('dist/android/app-release.apk').rename(apk_dest)
 
           dmg_files = []
-          for dmg_dir, expected_arch in (
-              ('dist/desktop-macos', 'arm64'),
-              ('dist/desktop-macos-intel', 'x86_64'),
-          ):
+          for dmg_dir, expected_arch in (('dist/desktop-macos-intel', 'x86_64'),):
               matches = list(pathlib.Path(dmg_dir).glob('*.dmg'))
               assert len(matches) == 1, f'Expected one macOS DMG in {dmg_dir}, found {matches}'
               dmg = matches[0]
@@ -468,7 +441,7 @@ jobs:
           win_exe.rename(win_exe_dest)
 
           sums = []
-          for package in (ipa_dest, apk_dest, *dmg_files, win_exe_dest, win_dest):
+          for package in (apk_dest, *dmg_files, win_exe_dest, win_dest):
               digest = hashlib.sha256(package.read_bytes()).hexdigest()
               sums.append(f'{digest}  {package.name}\n')
               print(f'Verified {package.name}: SHA256 {digest}')
@@ -476,7 +449,6 @@ jobs:
 
           with open(os.environ['GITHUB_ENV'], 'a') as out:
               out.write(f'ANDROID_VERSION={android_version}\nANDROID_CODE={android_code}\n')
-              out.write(f'IOS_VERSION={ios_version}\nIOS_BUILD={ios_build}\n')
               out.write(f'RELEASE_TAG={pushed_tag}\n')
           PY
       - name: Stage and publish unified Release
@@ -496,25 +468,23 @@ jobs:
             NOTES_SRC="docs/releases/${PUSHED_TAG}.md"
           fi
 
-          TITLE="i短剧 ${IOS_VERSION} (iOS / Android / macOS / Windows · ${RELEASE_TAG})"
-          INSTALL=$(printf '%s\n%s\n%s\n%s\n%s' \
-            "- **iOS**：包内版本 ${IOS_VERSION} build ${IOS_BUILD}（IPA 未签名，最低 iOS 16，请自签或巨魔安装）。" \
+          TITLE="i短剧 ${ANDROID_VERSION} (Android / Windows / macOS Intel · ${RELEASE_TAG})"
+          INSTALL=$(printf '%s\n%s\n%s\n%s' \
             "- **Android**：包内版本 ${ANDROID_VERSION}-android（versionCode ${ANDROID_CODE}）。使用统一分发证书签名，可直接覆盖同签名旧版。" \
-            '- **macOS (Apple Silicon)**：下载文件名含 `arm64` 的 `.dmg`，将「i短剧」拖入「应用程序」；首次启动如提示已损坏，在终端运行一次 `xattr -cr /Applications/i短剧.app`。' \
-            '- **macOS (Intel)**：下载文件名含 `x86_64` 的 `.dmg`，安装方式同上。请根据芯片选择对应安装包，两者不可混用。' \
             '- **Windows (x64 安装版，推荐)**：下载 `*-windows-x64-setup.exe` 双击安装，支持应用内自动更新与历史版本一键回退。' \
-            '- **Windows (x64 便携版)**：下载 `.zip` 解压后直接双击 `iduanju_desktop.exe` 运行（绿色便携包，内置 Rust 核心 `idj_core.dll` 与 `libmpv`）。')
+            '- **Windows (x64 便携版)**：下载 `.zip` 解压后直接双击 `iduanju_desktop.exe` 运行（绿色便携包，内置 Rust 核心 `idj_core.dll` 与 `libmpv`）。' \
+            '- **macOS (Intel)**：下载文件名含 `x86_64` 的 `.dmg`，将「i短剧」拖入「应用程序」；首次启动如提示已损坏，在终端运行一次 `xattr -cr /Applications/i短剧.app`。')
 
           if [ -n "$NOTES_SRC" ]; then
             cp -- "$NOTES_SRC" release-notes.md
-            printf '\n---\n%s\n\n请选择 Assets 中的对应平台安装包（IPA / APK / DMG / EXE / ZIP），不要下载 Source code。SHA-256 见附件。\n构建源码：%s\n自动构建：%s\n' "$INSTALL" "$BUILD_SHA" "$RUN_URL" >> release-notes.md
+            printf '\n---\n%s\n\n请选择 Assets 中的对应平台安装包（APK / DMG / EXE / ZIP），不要下载 Source code。SHA-256 见附件。\n构建源码：%s\n自动构建：%s\n' "$INSTALL" "$BUILD_SHA" "$RUN_URL" >> release-notes.md
           else
             cat > release-notes.md <<EOF
           $TITLE
 
           $INSTALL
 
-          请选择 Assets 中的对应平台安装包（IPA / APK / DMG / EXE / ZIP），不要下载 Source code。SHA-256 见附件。
+          请选择 Assets 中的对应平台安装包（APK / DMG / EXE / ZIP），不要下载 Source code。SHA-256 见附件。
           构建源码：$BUILD_SHA
           自动构建：$RUN_URL
           EOF
