@@ -1,6 +1,6 @@
 [package]
 name = "idj_core"
-version = "1.0.42"
+version = "1.0.43"
 edition = "2021"
 license = "GPL-3.0-only"
 description = "iDuanJu Desktop Rust Core: idj1/MusicFree/LX QuickJS sandbox, local media decryption proxy, MacCMS/M3U/TVBox, and cross-platform WebDAV/.idjbackup sync."
