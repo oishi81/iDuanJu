@@ -1,7 +1,7 @@
 name: iduanju_desktop
 description: "i短剧 (iDuanJu) PC Desktop — Rust Core + Flutter Desktop (Obsidian Doodle, clean plugin-driven shell, no novel)."
 publish_to: 'none'
-version: 1.0.43+44
+version: 1.0.44+45
 
 environment:
   sdk: ^3.12.0
