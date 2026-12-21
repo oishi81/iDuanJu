@@ -1,0 +1,165 @@
+name: publish partial release from existing artifacts
+
+# 一次性用途（2026-12-22 v1.0.43）：run 50889652030 的 android-apk / desktop-windows /
+# desktop-macos-intel 已成功，iOS(arm64) 与 macOS arm64 因 GitHub arm64 runner 池无容量被 cancelled。
+# 这里复用该 run 已产出的 3 个 artifact 直接发布 v1.0.43-release（不重编、不等 macOS arm64）。
+on:
+  push:
+    branches: [release/v1.0.43-partial]
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SOURCE_RUN: '50889652030'
+      PUSHED_TAG: 'v1.0.43-release'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: v1.0.43-release
+          fetch-depth: 0
+      - name: Download successful artifacts from source run
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh run download "$SOURCE_RUN" -n android-apk -D dist/android
+          gh run download "$SOURCE_RUN" -n desktop-windows -D dist/desktop-windows
+          gh run download "$SOURCE_RUN" -n desktop-macos-intel -D dist/desktop-macos-intel
+          ls -lR dist | head -40
+      - name: Verify APK signature and manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          TOOLS=$(find "${ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$TOOLS/apksigner" verify --verbose --print-certs dist/android/app-release.apk > apk-signature.txt
+          # 统一分发证书的 SHA-256（Android 直接覆盖安装依赖它保持不变）
+          grep -qi '636381437e4f689ddfede7ef5a531c538bd5057b4904747f35c955553c412f55' apk-signature.txt
+          "$TOOLS/aapt" dump badging dist/android/app-release.apk > apk-manifest.txt
+      - name: Verify packages, stage unified assets, and compute checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, os, pathlib, re, zipfile
+
+          pushed_tag = os.environ['PUSHED_TAG'].strip()
+          assert re.fullmatch(r'v[0-9][0-9A-Za-z._-]{0,60}', pushed_tag), f'Unexpected tag: {pushed_tag}'
+
+          badging = pathlib.Path('apk-manifest.txt').read_text()
+          m = re.search(r"package: name='app.iduanju' versionCode='(\d+)' versionName='([\d.]+)-android'", badging)
+          assert m, f'Unexpected APK package/version: {badging[:300]}'
+          android_code, android_version = m.groups()
+
+          suffix_match = re.match(r'^v\d+(?:\.\d+)*(?:b\d+)?-([a-zA-Z0-9][a-zA-Z0-9._-]*)$', pushed_tag)
+          suffix = suffix_match.group(1) if suffix_match else ''
+          suffix_dash = f'-{suffix}' if suffix else ''
+
+          stage = pathlib.Path('dist/release')
+          stage.mkdir(parents=True, exist_ok=True)
+
+          apk_dest = stage / f'iDuanJu-{android_version}{suffix_dash}-android.apk'
+          pathlib.Path('dist/android/app-release.apk').rename(apk_dest)
+
+          dmg_files = []
+          matches = list(pathlib.Path('dist/desktop-macos-intel').glob('*.dmg'))
+          assert len(matches) == 1, f'Expected one macOS DMG in dist/desktop-macos-intel, found {matches}'
+          dmg = matches[0]
+          assert '-macos-x86_64.dmg' in dmg.name, f'Expected x86_64 DMG, got {dmg.name}'
+          assert dmg.stat().st_size > 5 * 1024 * 1024, f'Unexpectedly small DMG: {dmg.stat().st_size}'
+          dmg_dest = stage / dmg.name
+          dmg.rename(dmg_dest)
+          dmg_files.append(dmg_dest)
+
+          win_zips = list(pathlib.Path('dist/desktop-windows').glob('*.zip'))
+          assert len(win_zips) == 1, f'Expected one Windows ZIP, found {win_zips}'
+          win_zip = win_zips[0]
+          with zipfile.ZipFile(win_zip) as wz:
+              assert wz.testzip() is None, 'Corrupt Windows ZIP'
+              names = wz.namelist()
+              assert any(n.endswith('iduanju_desktop.exe') for n in names), 'Missing iduanju_desktop.exe in Windows ZIP'
+              assert any(n.endswith('idj_core.dll') for n in names), 'Missing idj_core.dll in Windows ZIP'
+              for required in ('flutter_windows.dll', 'libmpv-2.dll', 'msvcp140.dll',
+                               'vcruntime140.dll', 'vcruntime140_1.dll', 'data/icudtl.dat',
+                               'data/app.so', 'data/flutter_assets/AssetManifest.bin'):
+                  assert any(n.endswith('/' + required) for n in names), f'Missing {required} in Windows ZIP'
+          win_dest = stage / win_zip.name
+          win_zip.rename(win_dest)
+
+          win_exes = list(pathlib.Path('dist/desktop-windows').glob('*-setup.exe'))
+          assert len(win_exes) == 1, f'Expected one Windows installer EXE, found {win_exes}'
+          win_exe = win_exes[0]
+          assert win_exe.stat().st_size > 5 * 1024 * 1024, f'Unexpectedly small Windows installer EXE: {win_exe.stat().st_size}'
+          with win_exe.open('rb') as f:
+              assert f.read(2) == b'MZ', 'Windows installer EXE missing MZ PE header'
+          win_exe_dest = stage / win_exe.name
+          win_exe.rename(win_exe_dest)
+
+          sums = []
+          for package in (apk_dest, *dmg_files, win_exe_dest, win_dest):
+              digest = hashlib.sha256(package.read_bytes()).hexdigest()
+              sums.append(f'{digest}  {package.name}\n')
+              print(f'Verified {package.name}: SHA256 {digest}')
+          (stage / 'SHA256SUMS.txt').write_text(''.join(sums))
+
+          with open(os.environ['GITHUB_ENV'], 'a') as out:
+              out.write(f'ANDROID_VERSION={android_version}\nANDROID_CODE={android_code}\n')
+              out.write(f'RELEASE_TAG={pushed_tag}\n')
+          PY
+      - name: Stage and publish unified Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUILD_SHA=$(git rev-parse HEAD)
+          RUN_URL="https://github.com/$GH_REPO/actions/runs/${SOURCE_RUN}"
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release $RELEASE_TAG already exists; refusing to overwrite." >&2
+            exit 1
+          fi
+
+          INSTALL=$(printf '%s\n%s\n%s\n%s' \
+            "- **Android**：包内版本 ${ANDROID_VERSION}-android（versionCode ${ANDROID_CODE}）。使用统一分发证书签名，可直接覆盖同签名旧版。" \
+            '- **macOS (Intel)**：下载文件名含 `x86_64` 的 `.dmg`，将「i短剧」拖入「应用程序」；首次启动如提示已损坏，在终端运行一次 `xattr -cr /Applications/i短剧.app`。' \
+            '- **Windows (x64 安装版，推荐)**：下载 `*-windows-x64-setup.exe` 双击安装，支持应用内自动更新与历史版本一键回退。' \
+            '- **Windows (x64 便携版)**：下载 `.zip` 解压后直接双击 `iduanju_desktop.exe` 运行（绿色便携包，内置 Rust 核心 `idj_core.dll` 与 `libmpv`）。')
+          MISSING='本次 **iOS（未签名 IPA）** 与 **macOS Apple Silicon（arm64 DMG）** 未包含：GitHub 的 macOS arm64 托管 runner 连续排队 15 分钟无容量被取消，构建未完成。需要这两个平台请等后续版本。'
+
+          TITLE="i短剧 1.0.43 (Android / macOS Intel / Windows · ${RELEASE_TAG})"
+          if [ -f "docs/releases/${PUSHED_TAG}.md" ]; then
+            cp -- "docs/releases/${PUSHED_TAG}.md" release-notes.md
+            printf '\n---\n%s\n\n%s\n\n请选择 Assets 中的对应平台安装包（APK / DMG / EXE / ZIP），不要下载 Source code。SHA-256 见附件。\n构建源码：%s\n自动构建：%s\n' "$INSTALL" "$MISSING" "$BUILD_SHA" "$RUN_URL" >> release-notes.md
+          else
+            cat > release-notes.md <<EOF
+          $TITLE
+
+          $INSTALL
+
+          $MISSING
+
+          请选择 Assets 中的对应平台安装包（APK / DMG / EXE / ZIP），不要下载 Source code。SHA-256 见附件。
+          构建源码：$BUILD_SHA
+          自动构建：$RUN_URL
+          EOF
+          fi
+
+          gh release create "$RELEASE_TAG" dist/release/* --target "$BUILD_SHA" --title "$TITLE" --notes-file release-notes.md --draft
+          gh release view "$RELEASE_TAG" --json assets > release-assets.json
+          python3 - <<'PY'
+          import hashlib, json, pathlib
+          assets = {a['name']: a for a in json.load(open('release-assets.json'))['assets']}
+          for file in pathlib.Path('dist/release').iterdir():
+              asset = assets[file.name]
+              assert asset['size'] == file.stat().st_size
+              digest = asset.get('digest')
+              if digest:
+                  assert digest == 'sha256:' + hashlib.sha256(file.read_bytes()).hexdigest()
+          PY
+          gh release edit "$RELEASE_TAG" --draft=false --prerelease=false
+          gh release view "$RELEASE_TAG" --json url,isDraft,publishedAt
