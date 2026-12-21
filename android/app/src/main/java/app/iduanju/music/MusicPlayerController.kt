@@ -59,11 +59,13 @@ enum class MusicPlayMode(val label: String) {
 /**
  * Real background-capable Android music engine powered by Media3 ExoPlayer + MediaSessionService.
  * - Direct CDN / NAS / LRU offline cache playback (zero relay server).
- * - Remaining-20s next-track pre-resolve for gapless screen-off transitions.
+ * - Remaining-60s next-track pre-resolve for gapless screen-off transitions (cancelled on any track change).
  * - Smooth 180ms fade-out pause & 500ms fade-in smart resume coordinated by [AppAudioArbiter].
  * - `ACTION_AUDIO_BECOMING_NOISY` listener enforces anti-speaker-blast guard on headphone unplug.
  * - Sleep timer with 30s smooth fade-out.
  */
+private const val MUSIC_PRE_RESOLVE_WINDOW_SEC = 60.0
+
 @OptIn(UnstableApi::class)
 class MusicPlayerController(
     private val ctx: Context,
@@ -140,6 +142,13 @@ class MusicPlayerController(
     private var sleepJob: Job? = null
     private var preResolvedNext: Pair<String, MusicProviderHub.ResolvedAudio>? = null
     private var preResolvingId: String? = null
+    private var preResolveJob: Job? = null
+    /** 递增代际：切歌/换源后旧任务返回的结果一律丢弃（协程取消拦不住阻塞在 IO 上的解析）。 */
+    private var preResolveGen = 0
+    /** 已预解析失败过的曲目：同一首在一次播放里只尝试一次，避免 60 秒窗口内反复打音源。 */
+    private var preResolveFailedId: String? = null
+    /** 随机播放时提前定死的下一首 id，让预解析目标与 nextTrack() 实际播放的一致。 */
+    private var shuffleNextId: String? = null
 
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -347,6 +356,8 @@ class MusicPlayerController(
                 currentIndex = 0
             }
         }
+        // 换了歌单：随机模式预定的下一首不再有效
+        shuffleNextId = null
         miniBarDismissed = false
         if (openFull) showFullPlayer = true
         startTrack(track)
@@ -375,13 +386,10 @@ class MusicPlayerController(
 
     fun nextTrack(userInitiated: Boolean = true) {
         if (queue.isEmpty()) return
-        val nextIdx = if (playMode == MusicPlayMode.SHUFFLE && queue.size > 1) {
-            var pick = queue.indices.random()
-            if (pick == currentIndex) pick = (currentIndex + 1) % queue.size
-            pick
-        } else {
-            (currentIndex + 1) % queue.size
-        }
+        val nextIdx = pendingNextIndex(create = true).takeIf { it in queue.indices }
+            ?: (currentIndex + 1) % queue.size
+        // 随机模式下预定的下一首已被消费，下一次再重新随机
+        if (playMode == MusicPlayMode.SHUFFLE) shuffleNextId = null
         currentIndex = nextIdx
         startTrack(queue[nextIdx])
     }
@@ -429,8 +437,7 @@ class MusicPlayerController(
             val lxStore = app.iduanju.IdjApp.instance.lxMusicStore
             lxStore.setEnabled(lxId, true)
             lxStore.promote(lxId)
-            preResolvedNext = null
-            preResolvingId = null
+            invalidatePreResolve()
         }
         val resolved = MusicProviderHub.ResolvedAudio(
             url = alt.streamURL,
@@ -450,8 +457,7 @@ class MusicPlayerController(
         lxStore.setEnabled(cfg.id, true)
         lxStore.promote(cfg.id)
         lxStore.setPrefer(true)
-        preResolvedNext = null
-        preResolvingId = null
+        invalidatePreResolve()
         val track = currentTrack ?: return
         val resumeSec = currentTime
         val wasPlaying = isPlaying
@@ -487,8 +493,7 @@ class MusicPlayerController(
 
     fun switchQuality(quality: MusicAudioQuality) {
         store.updateSettings { it.copy(preferredQualityId = quality.id) }
-        preResolvedNext = null
-        preResolvingId = null
+        invalidatePreResolve()
         val track = currentTrack ?: return
         if (track.source.isNAS || track.source == MusicSourceKind.ITUNES) {
             statusMessage = "已将默认音质设为 ${quality.label}（当前音源为固定原流）"
@@ -537,6 +542,8 @@ class MusicPlayerController(
         val insertAt = (currentIndex + 1).coerceAtMost(next.size)
         next.add(insertAt, track)
         queue = next
+        // 队列变了：随机模式预定的下一首作废（预解析会按新的下一首重来）
+        shuffleNextId = null
         statusMessage = "已加入下一首：${track.title}"
     }
 
@@ -547,6 +554,7 @@ class MusicPlayerController(
         val next = queue.toMutableList()
         next.removeAt(index)
         queue = next
+        shuffleNextId = null
         if (queue.isEmpty()) {
             pauseImmediate()
             currentTrack = null
@@ -621,6 +629,9 @@ class MusicPlayerController(
     private fun startTrack(track: MusicTrack) {
         activeLoadJob?.cancel()
         fadeJob?.cancel()
+        // 切歌：取走上一首预解析好的结果（命中就直接用），并作废仍在途的预解析（不打断已到手的结果）
+        val cachedPre = preResolvedNext?.takeIf { it.first == track.id }?.second
+        invalidatePreResolve()
         previewUpgradedTrackId = null
         currentTrack = track
         currentTime = 0.0
@@ -632,9 +643,6 @@ class MusicPlayerController(
 
         AppAudioArbiter.claim(AppAudioArbiter.Owner.MUSIC)
         store.recordRecent(track)
-
-        val cachedPre = preResolvedNext?.takeIf { it.first == track.id }?.second
-        if (cachedPre != null) preResolvedNext = null
 
         val cachedPath = store.cachedFile(track)?.absolutePath
         val enabled = store.enabledOnlineSources
@@ -777,21 +785,59 @@ class MusicPlayerController(
 
     private fun maybePreResolveNext(sec: Double) {
         val rem = duration - sec
-        if (!isPlaying || rem <= 1.0 || rem > 20.0 || queue.size <= 1 || playMode == MusicPlayMode.LOOP_ONE) return
-        val nextTrack = queue[(currentIndex + 1) % queue.size]
+        if (!isPlaying || isLoading || queue.size <= 1 || playMode == MusicPlayMode.LOOP_ONE) return
+        if (rem <= 1.0 || rem > MUSIC_PRE_RESOLVE_WINDOW_SEC) return
+        val nextIdx = if (playMode == MusicPlayMode.SHUFFLE) pendingNextIndex(create = true) else (currentIndex + 1) % queue.size
+        val nextTrack = queue.getOrNull(nextIdx) ?: return
         if (preResolvedNext?.first == nextTrack.id || preResolvingId == nextTrack.id) return
+        // 同一首预解析失败过一次就不再重试（否则 60 秒窗口里会反复打音源）
+        if (preResolveFailedId == nextTrack.id) return
         preResolvingId = nextTrack.id
+        val gen = ++preResolveGen
         val cachedPath = store.cachedFile(nextTrack)?.absolutePath
         val enabled = store.enabledOnlineSources
         val nas = store.nasTracks
         val cookies = store.cookieMap()
         val autoFb = store.settings.autoFallback
         val prefQ = store.settings.preferredQuality
-        scope.launch {
+        preResolveJob = scope.launch {
             val res = MusicProviderHub.resolveStream(nextTrack, cachedPath, enabled, nas, cookies, autoFb, prefQ)
-            if (res != null) preResolvedNext = nextTrack.id to res
+            // 期间切歌 / 换源 / 换音质 → 代际已变，结果作废（协程取消拦不住阻塞在 IO 上的解析）
+            if (gen != preResolveGen) return@launch
+            if (res != null) preResolvedNext = nextTrack.id to res else preResolveFailedId = nextTrack.id
             if (preResolvingId == nextTrack.id) preResolvingId = null
+            preResolveJob = null
         }
+    }
+
+    /** 作废下一首预解析：取消在途任务、丢弃已到手的结果、清掉失败记忆（切歌 / 换源 / 换音质 / 改队列）。 */
+    private fun invalidatePreResolve() {
+        preResolveJob?.cancel()
+        preResolveJob = null
+        preResolveGen++
+        preResolvingId = null
+        preResolveFailedId = null
+        preResolvedNext = null
+    }
+
+    /**
+     * 下一首将要播放的索引。
+     * 随机模式下 [create]=true 会当场随机选定并记住（id 记在 [shuffleNextId]），
+     * 这样预解析的目标和随后 nextTrack() 真正播放的是同一首；[create]=false 只读已定好的。
+     */
+    private fun pendingNextIndex(create: Boolean): Int {
+        if (queue.isEmpty()) return -1
+        if (queue.size == 1) return 0
+        if (playMode != MusicPlayMode.SHUFFLE) return (currentIndex + 1) % queue.size
+        shuffleNextId?.let { id ->
+            val idx = queue.indexOfFirst { it.id == id }
+            if (idx >= 0 && idx != currentIndex) return idx
+            shuffleNextId = null
+        }
+        if (!create) return -1
+        val pick = queue.indices.filter { it != currentIndex }.random()
+        shuffleNextId = queue[pick].id
+        return pick
     }
 
     private fun handleTrackEnded() {
