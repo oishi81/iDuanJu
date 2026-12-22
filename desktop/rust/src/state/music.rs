@@ -1050,6 +1050,7 @@ impl CoreEngine {
         let artist = str_field(track.get("artist"));
         let extra_hash = str_field(track.get("extraHash"));
         let lx_platform = str_field(track.get("lxPlatform")).to_ascii_lowercase();
+        let platform = str_field(track.get("platform"));
 
         // Fast-path: track already includes a direct streamUrl
         let direct_url = str_field(track.get("streamUrl"));
@@ -1177,18 +1178,17 @@ impl CoreEngine {
             .filter(|m| m.enabled && m.protocol == "lx")
             .cloned()
             .collect();
-        if !lx_scripts.is_empty() {
-            let platform_code = if !lx_platform.is_empty() {
-                lx_platform.clone()
-            } else if plugin_id.contains("netease") {
-                "wy".to_string()
-            } else if plugin_id.contains("qq") {
-                "tx".to_string()
-            } else if plugin_id.contains("kugou") {
-                "kg".to_string()
-            } else {
-                "wy".to_string()
-            };
+        // 识别不出平台就跳过洛雪（以前这里默认套 wy：拿别的平台 id 去网易撞号会解析出完全另一首歌）
+        let lx_platform_code = lx_source_code(&lx_platform, plugin_id, &platform);
+        if !lx_scripts.is_empty() && lx_platform_code.is_none() {
+            self.push_log(
+                "music",
+                "LX",
+                "曲目平台无法识别，跳过洛雪音源（避免拿错平台 id 解析出别的歌）",
+            );
+        }
+        if !lx_scripts.is_empty() && lx_platform_code.is_some() {
+            let platform_code = lx_platform_code.clone().unwrap_or_default();
             let lx_quality = match quality.as_str() {
                 "hires" | "flac24bit" => "flac24bit",
                 "lossless" | "flac" => "flac",
@@ -1314,11 +1314,10 @@ impl CoreEngine {
                     continue;
                 };
                 let cand_tracks = self.parse_idj1_tracks(sraw.get("items").or(Some(&sraw)), &alt, 5);
-                let title_l = title.to_ascii_lowercase();
+                // 必须标题真的对上才算同一首：宁可这个源失败，也别把搜索第一条（可能是另一首歌）当结果播
                 let picked = cand_tracks
                     .iter()
-                    .find(|t| t.title.to_ascii_lowercase().contains(&title_l))
-                    .or_else(|| cand_tracks.first());
+                    .find(|t| title_matches(&title, &t.title));
                 if let Some(pt) = picked {
                     if let Some(res) = self
                         .resolve_idj1_music_once(
@@ -1370,15 +1369,10 @@ impl CoreEngine {
                         .or_else(|| sraw.as_array())
                         .cloned()
                         .unwrap_or_default();
-                    let title_l = title.to_ascii_lowercase();
-                    let picked = arr
-                        .iter()
-                        .find(|item| {
-                            str_field(item.get("title").or_else(|| item.get("name")))
-                                .to_ascii_lowercase()
-                                .contains(&title_l)
-                        })
-                        .or_else(|| arr.first());
+                    let picked = arr.iter().find(|item| {
+                        let cand = str_field(item.get("title").or_else(|| item.get("name")));
+                        title_matches(&title, &cand)
+                    });
                     if let Some(raw_item) = picked {
                         if let Ok(res) = invoke_musicfree(
                             mf.clone(),
@@ -1445,6 +1439,7 @@ impl CoreEngine {
         let artist = str_field(track.get("artist"));
         let extra_hash = str_field(track.get("extraHash"));
         let lx_platform = str_field(track.get("lxPlatform")).to_ascii_lowercase();
+        let platform = str_field(track.get("platform"));
         let kw = if artist.is_empty() || artist == "未知歌手" {
             title.clone()
         } else {
@@ -1483,18 +1478,17 @@ impl CoreEngine {
         let mut seen_urls: HashSet<String> = HashSet::new();
 
         // 1) Each enabled LX custom source tested individually
-        if !lx_scripts.is_empty() {
-            let platform_code = if !lx_platform.is_empty() {
-                lx_platform.clone()
-            } else if plugin_id.contains("netease") {
-                "wy".to_string()
-            } else if plugin_id.contains("qq") {
-                "tx".to_string()
-            } else if plugin_id.contains("kugou") {
-                "kg".to_string()
-            } else {
-                "wy".to_string()
-            };
+        // 识别不出平台就跳过洛雪（以前这里默认套 wy：拿别的平台 id 去网易撞号会解析出完全另一首歌）
+        let lx_platform_code = lx_source_code(&lx_platform, plugin_id, &platform);
+        if !lx_scripts.is_empty() && lx_platform_code.is_none() {
+            self.push_log(
+                "music",
+                "LX",
+                "曲目平台无法识别，跳过洛雪音源（避免拿错平台 id 解析出别的歌）",
+            );
+        }
+        if !lx_scripts.is_empty() && lx_platform_code.is_some() {
+            let platform_code = lx_platform_code.clone().unwrap_or_default();
             let lx_quality = match quality.as_str() {
                 "hires" | "flac24bit" => "flac24bit",
                 "lossless" | "flac" => "flac",
@@ -1586,8 +1580,7 @@ impl CoreEngine {
                         let cand_tracks = self.parse_idj1_tracks(sraw.get("items").or(Some(&sraw)), &pl, 5);
                         cand_tracks
                             .iter()
-                            .find(|t| t.title.to_ascii_lowercase().contains(&title_l))
-                            .or_else(|| cand_tracks.first())
+                            .find(|t| title_matches(&title, &t.title))
                             .map(|t| {
                                 (
                                     t.id.clone(),
@@ -1646,11 +1639,9 @@ impl CoreEngine {
                         .unwrap_or_default();
                     arr.iter()
                         .find(|item| {
-                            str_field(item.get("title").or_else(|| item.get("name")))
-                                .to_ascii_lowercase()
-                                .contains(&title_l)
+                            let cand = str_field(item.get("title").or_else(|| item.get("name")));
+                            title_matches(&title, &cand)
                         })
-                        .or_else(|| arr.first())
                         .cloned()
                 } else {
                     None
@@ -2110,3 +2101,60 @@ async fn lx_url_playable(url: &str, headers: &HashMap<String, String>) -> bool {
         Err(_) => false,
     }
 }
+
+/// 洛雪音源平台码（wy/tx/kg/kw/mg/qs）：与安卓端 `lxSourceKey` 对齐。
+/// 识别不出来就返回 None —— 以前这里默认套 "wy"，拿别的平台 id 去网易撞号会解析出完全另一首歌。
+fn lx_source_code(lx_platform: &str, plugin_id: &str, platform: &str) -> Option<String> {
+    let explicit = lx_platform.trim().to_ascii_lowercase();
+    if !explicit.is_empty() {
+        return Some(explicit);
+    }
+    let hint = format!("{} {}", plugin_id, platform).to_ascii_lowercase();
+    if hint.contains("netease") || hint.contains("网易") {
+        return Some("wy".into());
+    }
+    if hint.contains("qq") || hint.contains("tx") {
+        return Some("tx".into());
+    }
+    if hint.contains("kugou") || hint.contains("酷狗") {
+        return Some("kg".into());
+    }
+    if hint.contains("kuwo") || hint.contains("酷我") {
+        return Some("kw".into());
+    }
+    if hint.contains("migu") || hint.contains("咪咕") {
+        return Some("mg".into());
+    }
+    if hint.contains("qishui") || hint.contains("汽水") {
+        return Some("qs".into());
+    }
+    None
+}
+
+/// 标题归一化：去掉括号及其内容（Live/翻唱等版本后缀）与标点空白，转小写。
+fn norm_music_title(raw: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0i32;
+    for ch in raw.chars() {
+        match ch {
+            '(' | '（' | '[' | '【' => depth += 1,
+            ')' | '）' | ']' | '】' => depth = (depth - 1).max(0),
+            _ if depth > 0 => {}
+            _ if ch.is_alphanumeric() => {
+                for lc in ch.to_lowercase() {
+                    out.push(lc);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// 跨源搜索结果是否就是同一首：归一化后互相包含才算（空标题一律返回 false）。
+fn title_matches(target: &str, candidate: &str) -> bool {
+    let t = norm_music_title(target);
+    let c = norm_music_title(candidate);
+    !t.is_empty() && !c.is_empty() && (c.contains(&t) || t.contains(&c))
+}
+

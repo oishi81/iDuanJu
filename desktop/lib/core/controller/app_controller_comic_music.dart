@@ -469,9 +469,15 @@ extension AppControllerComicMusicExt on AppController {
         musicQueueIndex = 0;
       }
     }
+    // 新的一次播放：随机模式预定的下一首作废（下一次重新随机）
+    _musicShuffleNextUid = '';
     currentTrack = track;
     _musicPlayGen++;
     final gen = _musicPlayGen;
+    // 上一轮提前解析好的下一首：命中的直接用，其余一律作废
+    final Map<String, dynamic>? prefetched =
+        _musicPrefetchUid == track.uid ? _musicPrefetchRes : null;
+    invalidateMusicPrefetch();
     _musicPlayWatchdog?.cancel();
     _musicFailedUrls.clear();
     _musicActiveUrl = '';
@@ -481,13 +487,21 @@ extension AppControllerComicMusicExt on AppController {
     currentAudioQuality = '';
     currentAudioSource = track.platform;
     notifyListeners();
+    // 切歌先停掉正在放的旧音频：新歌解析最长 35 秒，不然旧歌会继续放几十秒
+    if (musicPlaying || musicPosition > Duration.zero) {
+      await musicPlayer.stop().catchError((_) {});
+      musicPlaying = false;
+      musicPosition = Duration.zero;
+      musicPositionNotifier.value = Duration.zero;
+    }
 
     try {
-      final res = await core!.invoke('music.resolve', {
-        'pluginId': track.pluginId,
-        'track': track.toJson(),
-        'quality': settings.musicPreferredQuality,
-      }) as Map<String, dynamic>;
+      final res = (prefetched ??
+          await core!.invoke('music.resolve', {
+            'pluginId': track.pluginId,
+            'track': track.toJson(),
+            'quality': settings.musicPreferredQuality,
+          })) as Map<String, dynamic>;
       if (gen != _musicPlayGen) return;
       final url = (res['proxiedUrl'] ?? res['url'] ?? '').toString();
       if (url.isEmpty) throw const RpcException('E_PLAY', '未能解析歌曲直链');
@@ -579,6 +593,7 @@ extension AppControllerComicMusicExt on AppController {
       if (url.isEmpty || _musicFailedUrls.contains(url)) continue;
       currentAudioQuality = (alt['quality'] ?? '').toString();
       currentAudioSource = (alt['sourceLabel'] ?? currentAudioSource).toString();
+      invalidateMusicPrefetch();
       _musicPlayGen++;
       final altGen = _musicPlayGen;
       notifyListeners();
@@ -635,6 +650,7 @@ extension AppControllerComicMusicExt on AppController {
     final resumePos = musicPosition;
     currentAudioQuality = (alt['quality'] ?? '').toString();
     currentAudioSource = (alt['sourceLabel'] ?? currentAudioSource).toString();
+    invalidateMusicPrefetch();
     _musicPlayGen++;
     _musicFailedUrls.clear();
     await _openMusicStream(url, _musicPlayGen);
@@ -663,6 +679,7 @@ extension AppControllerComicMusicExt on AppController {
         if (url.isNotEmpty) {
           currentAudioQuality = (res['quality'] ?? '').toString();
           currentAudioSource = (res['actualSource'] ?? sourceName).toString();
+          invalidateMusicPrefetch();
           _musicPlayGen++;
           _musicFailedUrls.clear();
           await _openMusicStream(url, _musicPlayGen);
@@ -728,6 +745,7 @@ extension AppControllerComicMusicExt on AppController {
         if (url.isNotEmpty) {
           currentAudioQuality = (res['quality'] ?? '').toString();
           currentAudioSource = (res['actualSource'] ?? currentAudioSource).toString();
+          invalidateMusicPrefetch();
           _musicPlayGen++;
           _musicFailedUrls.clear();
           await _openMusicStream(url, _musicPlayGen);
@@ -775,6 +793,8 @@ extension AppControllerComicMusicExt on AppController {
 
   void removeFromMusicQueue(int index) {
     if (index < 0 || index >= musicQueue.length) return;
+    invalidateMusicPrefetch();
+    _musicShuffleNextUid = '';
     final removingCurrent = index == musicQueueIndex;
     musicQueue.removeAt(index);
     if (musicQueue.isEmpty) {
@@ -800,6 +820,8 @@ extension AppControllerComicMusicExt on AppController {
     if (oldIndex < 0 || oldIndex >= musicQueue.length) return;
     if (newIndex < 0 || newIndex >= musicQueue.length) return;
     if (oldIndex == newIndex) return;
+    invalidateMusicPrefetch();
+    _musicShuffleNextUid = '';
     final activeUid = currentTrack?.uid;
     final moved = musicQueue.removeAt(oldIndex);
     musicQueue.insert(newIndex, moved);
@@ -810,6 +832,8 @@ extension AppControllerComicMusicExt on AppController {
   }
 
   void clearMusicQueue() {
+    invalidateMusicPrefetch();
+    _musicShuffleNextUid = '';
     musicQueue.clear();
     musicQueueIndex = -1;
     currentTrack = null;
@@ -827,6 +851,8 @@ extension AppControllerComicMusicExt on AppController {
   void playTrackNextInQueue(MusicTrack track) {
     final existingIdx = musicQueue.indexWhere((t) => t.uid == track.uid);
     if (existingIdx == musicQueueIndex) return;
+    invalidateMusicPrefetch();
+    _musicShuffleNextUid = '';
     if (existingIdx >= 0) {
       musicQueue.removeAt(existingIdx);
       if (existingIdx < musicQueueIndex) musicQueueIndex--;
@@ -926,20 +952,18 @@ extension AppControllerComicMusicExt on AppController {
 
   Future<void> playNextMusic() async {
     if (musicQueue.isEmpty) return;
-    int nextIdx;
-    if (settings.musicPlayMode == 'shuffle' && musicQueue.length > 1) {
-      final rng = math.Random();
-      do {
-        nextIdx = rng.nextInt(musicQueue.length);
-      } while (nextIdx == musicQueueIndex);
-    } else {
-      nextIdx = (musicQueueIndex + 1) % musicQueue.length;
-    }
+    final picked = pickNextMusicIndex(create: true);
+    final nextIdx = (picked >= 0 && picked < musicQueue.length)
+        ? picked
+        : (musicQueueIndex + 1) % musicQueue.length;
+    // 随机模式下预定的下一首已被消费，下一次重新随机
+    if (settings.musicPlayMode == 'shuffle') _musicShuffleNextUid = '';
     await playMusicTrack(musicQueue[nextIdx]);
   }
 
   Future<void> playPrevMusic() async {
     if (musicQueue.isEmpty) return;
+    _musicShuffleNextUid = '';
     final prevIdx =
         (musicQueueIndex - 1 + musicQueue.length) % musicQueue.length;
     await playMusicTrack(musicQueue[prevIdx]);
@@ -1207,5 +1231,86 @@ extension AppControllerComicMusicExt on AppController {
       showToast('导入脚本失败：$e');
       return false;
     }
+  }
+
+  // ==================== 下一首预解析（剩余 60 秒） ====================
+
+  /// 下一首将要播放的索引。随机模式下 [create] 会当场随机选定并记住（uid 记在 [_musicShuffleNextUid]），
+  /// 保证预解析的目标和随后 [playNextMusic] 真正播放的是同一首。
+  int pickNextMusicIndex({bool create = false}) {
+    if (musicQueue.isEmpty) return -1;
+    if (musicQueue.length == 1) return 0;
+    if (settings.musicPlayMode != 'shuffle') {
+      return (musicQueueIndex + 1) % musicQueue.length;
+    }
+    if (_musicShuffleNextUid.isNotEmpty) {
+      final idx = musicQueue.indexWhere((t) => t.uid == _musicShuffleNextUid);
+      if (idx >= 0 && idx != musicQueueIndex) return idx;
+      _musicShuffleNextUid = '';
+    }
+    if (!create) return -1;
+    final candidates = <int>[];
+    for (var i = 0; i < musicQueue.length; i++) {
+      if (i != musicQueueIndex) candidates.add(i);
+    }
+    if (candidates.isEmpty) return -1;
+    final pick = candidates[math.Random().nextInt(candidates.length)];
+    _musicShuffleNextUid = musicQueue[pick].uid;
+    return pick;
+  }
+
+  /// 作废进行中/已到手的下一首预解析（切歌 / 换源 / 换音质 / 改队列）。
+  void invalidateMusicPrefetch() {
+    _musicPrefetchGen++;
+    _musicPrefetchingUid = '';
+    _musicPrefetchUid = '';
+    _musicPrefetchRes = null;
+    _musicPrefetchFailedUid = '';
+  }
+
+  /// 播放位置流每 ~200ms 调用一次：剩余 60 秒内把下一首解析好（只解析不下载）。
+  void _maybePrefetchNextMusic(Duration pos) {
+    if (core == null || currentTrack == null || !musicPlaying) return;
+    if (settings.musicPlayMode == 'single' || musicQueue.length <= 1) return;
+    if (musicDuration <= Duration.zero) return;
+    final rem = musicDuration - pos;
+    if (rem <= const Duration(seconds: 1) ||
+        rem > const Duration(seconds: 60)) {
+      return;
+    }
+    final nextIdx = pickNextMusicIndex(create: true);
+    if (nextIdx < 0 || nextIdx >= musicQueue.length) return;
+    final next = musicQueue[nextIdx];
+    if (_musicPrefetchUid == next.uid) return;
+    if (_musicPrefetchingUid == next.uid) return;
+    // 同一首失败过一次就不再重试，避免 60 秒里反复请求音源
+    if (_musicPrefetchFailedUid == next.uid) return;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if (nowMs - _musicPrefetchCheckMs < 1500) return;
+    _musicPrefetchCheckMs = nowMs;
+    _musicPrefetchingUid = next.uid;
+    final gen = ++_musicPrefetchGen;
+    core!.invoke('music.resolve', {
+      'pluginId': next.pluginId,
+      'track': next.toJson(),
+      'quality': settings.musicPreferredQuality,
+    }).then<void>((raw) {
+      if (gen != _musicPrefetchGen) return;
+      _musicPrefetchingUid = '';
+      if (raw is Map) {
+        final res = Map<String, dynamic>.from(raw);
+        final url = (res['proxiedUrl'] ?? res['url'] ?? '').toString();
+        if (url.isNotEmpty) {
+          _musicPrefetchUid = next.uid;
+          _musicPrefetchRes = res;
+          return;
+        }
+      }
+      _musicPrefetchFailedUid = next.uid;
+    }).catchError((_) {
+      if (gen != _musicPrefetchGen) return;
+      _musicPrefetchingUid = '';
+      _musicPrefetchFailedUid = next.uid;
+    });
   }
 }

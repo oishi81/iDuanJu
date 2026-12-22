@@ -377,6 +377,14 @@ class AppController extends ChangeNotifier {
   int _musicAutoSkipStreak = 0;
   bool _musicHealing = false;
   Timer? _musicPlayWatchdog;
+  // 下一首预解析（剩余 60 秒）：桌面端解析要过插件 / 洛雪沙箱，动辄 10~35 秒，提前解析好切歌才不空等
+  int _musicPrefetchGen = 0;
+  String _musicPrefetchUid = '';
+  String _musicPrefetchingUid = '';
+  String _musicPrefetchFailedUid = '';
+  Map<String, dynamic>? _musicPrefetchRes;
+  String _musicShuffleNextUid = '';
+  int _musicPrefetchCheckMs = 0;
   final Map<String, DateTime> _lastCloudReportByKey = {};
   String _lastForcedReportSig = '';
   DateTime? _lastForcedReportAt;
@@ -515,6 +523,7 @@ class AppController extends ChangeNotifier {
         if (_disposed) return;
         musicPosition = pos;
         musicPositionNotifier.value = pos;
+        _maybePrefetchNextMusic(pos);
       }),
     );
     _subs.add(

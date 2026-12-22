@@ -632,6 +632,9 @@ class MusicPlayerController(
         // 切歌：取走上一首预解析好的结果（命中就直接用），并作废仍在途的预解析（不打断已到手的结果）
         val cachedPre = preResolvedNext?.takeIf { it.first == track.id }?.second
         invalidatePreResolve()
+        // 先停掉上一首：新歌解析最长 35 秒，不能让旧音频继续响着（界面上已经是新歌了）
+        exo?.pause()
+        isPlaying = false
         previewUpgradedTrackId = null
         currentTrack = track
         currentTime = 0.0
