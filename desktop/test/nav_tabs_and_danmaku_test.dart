@@ -335,5 +335,63 @@ void main() {
         isNull,
       );
     });
+
+    test('isPrematureVideoCompletion treats a mid-episode EOF as an interruption', () {
+      // 47 分钟的一集播到第 17 分钟就 EOF：是流断了，不是本集播完（对齐安卓 brokeOff）。
+      expect(
+        AppController.isPrematureVideoCompletion(
+          positionMs: 17 * 60 * 1000,
+          durationMs: 47 * 60 * 1000,
+          knownDurationSec: 47 * 60,
+          lastPlaybackErrorAtMs: null,
+          nowMs: 1000000,
+        ),
+        isTrue,
+      );
+      // 正常播完：剩余为 0 / 只有几百毫秒。
+      expect(
+        AppController.isPrematureVideoCompletion(
+          positionMs: 47 * 60 * 1000,
+          durationMs: 47 * 60 * 1000,
+          knownDurationSec: 47 * 60,
+          lastPlaybackErrorAtMs: null,
+          nowMs: 1000000,
+        ),
+        isFalse,
+      );
+      // 片尾 5% / 15s 内结束算正常播完（与安卓 max(15s, 总时长 5%) 一致）。
+      expect(
+        AppController.isPrematureVideoCompletion(
+          positionMs: (47 * 60 - 60) * 1000,
+          durationMs: 47 * 60 * 1000,
+          knownDurationSec: 47 * 60,
+          lastPlaybackErrorAtMs: null,
+          nowMs: 1000000,
+        ),
+        isFalse,
+      );
+      // 时长未知（duration 还没上报）时，靠「结束前 15 秒内收到过流/网络报错」判定。
+      expect(
+        AppController.isPrematureVideoCompletion(
+          positionMs: 17 * 60 * 1000,
+          durationMs: 0,
+          knownDurationSec: 0,
+          lastPlaybackErrorAtMs: 1000000 - 3000,
+          nowMs: 1000000,
+        ),
+        isTrue,
+      );
+      // 很久以前的报错不算（避免片尾正常结束时误判）。
+      expect(
+        AppController.isPrematureVideoCompletion(
+          positionMs: 47 * 60 * 1000,
+          durationMs: 47 * 60 * 1000,
+          knownDurationSec: 47 * 60,
+          lastPlaybackErrorAtMs: 1000000 - 60000,
+          nowMs: 1000000,
+        ),
+        isFalse,
+      );
+    });
   });
 }

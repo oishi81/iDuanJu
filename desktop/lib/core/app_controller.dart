@@ -255,6 +255,9 @@ class AppController extends ChangeNotifier {
   int _prebufferScheduledGen = -1;
   bool _advancingFromCompletion = false;
   double _lastKnownVideoDurationSec = 0.0;
+  /// 播放中收到的 mpv 流/网络类报错时间：提前 EOF 时用来确认这是「中断」而不是「播完」。
+  DateTime? _lastMidPlaybackErrorAt;
+  String? _lastMidPlaybackError;
   int danmakuTransitionSeq = 0;
   bool danmakuLastTransitionSeamless = false;
   double danmakuPreviousEpisodeDurationSec = 0.0;
@@ -299,7 +302,7 @@ class AppController extends ChangeNotifier {
   List<AppReleaseInfo> releaseList = const [];
   bool isInstalledWindows = false;
   String? installingReleaseTag;
-  String get appVersion => (core?.appVersion.isNotEmpty ?? false) ? core!.appVersion : '1.0.45';
+  String get appVersion => (core?.appVersion.isNotEmpty ?? false) ? core!.appVersion : '1.0.46';
   final Map<String, Future<bool>> _inflightDomainAuth = {};
   final Map<String, DateTime> _deniedDomainAuthUntil = {};
   Future<void> _domainDialogSerial = Future.value();
@@ -618,8 +621,19 @@ class AppController extends ChangeNotifier {
         if (_disposed || videoErrorDismissed) return;
         final trimmed = err.trim();
         if (trimmed.isEmpty) return;
-        // Ignore benign decoder probe messages once video is actively playing past 1s
+        // Ignore benign decoder probe messages once video is actively playing past 1s.
+        // 但要记住「流/网络类」报错：mpv 在分片拉取失败后会提前 EOF，
+        // completed 回调靠这个时间戳判断这是中断而不是本集播完。
         if (videoFirstFrameReady && videoPlayer.state.position.inMilliseconds > 1000) {
+          final lower = trimmed.toLowerCase();
+          if (isStreamOpenOrNetworkError(trimmed) ||
+              lower.contains('ffurl') ||
+              lower.contains('averror') ||
+              lower.contains('reset') ||
+              lower.contains('broken')) {
+            _lastMidPlaybackErrorAt = DateTime.now();
+            _lastMidPlaybackError = trimmed;
+          }
           return;
         }
         if (hasActiveVideo && !floatingVideoActive) {
@@ -642,12 +656,39 @@ class AppController extends ChangeNotifier {
         }
         if (!_openingVideo && !_advancingFromCompletion && activeDetail != null && !isPlayingLive) {
           final dur = videoPlayer.state.duration;
-          final pos = dur > Duration.zero ? dur : videoPlayer.state.position;
+          final statePos = videoPlayer.state.position;
+          // mpv 的 `eof-reached` 对「出错中断」也会置真：卡在中间就 EOF 的话不是本集播完，
+          // 而是流断了（对齐安卓 PlayerSession.brokeOff()）。这时要原地续播，不能跳下一集。
+          final knownDurSec = _lastKnownVideoDurationSec > 0 ? _lastKnownVideoDurationSec : dur.inMilliseconds / 1000.0;
+          if (AppController.isPrematureVideoCompletion(
+            positionMs: statePos.inMilliseconds,
+            durationMs: dur.inMilliseconds,
+            knownDurationSec: knownDurSec,
+            lastPlaybackErrorAtMs: _lastMidPlaybackErrorAt?.millisecondsSinceEpoch,
+            nowMs: DateTime.now().millisecondsSinceEpoch,
+          )) {
+            final gen = _playGen;
+            final brokenAt = statePos < Duration.zero ? Duration.zero : statePos;
+            // 先把真实位置存下来（否则会按「整集」记成已看完），再走自动恢复：刷新线路 → 备用流 → 报错浮层。
+            unawaited(() async {
+              await _saveCurrentProgress(brokenAt, forceCloudReport: true);
+              if (_disposed || gen != _playGen) return;
+              showToast('播放中断，正在恢复…');
+              await _handlePlaybackFailure(
+                '播放中断（eof）：${_lastMidPlaybackError ?? 'stream ended early'}',
+                gen,
+              );
+            }());
+            return;
+          }
+          final pos = dur > Duration.zero ? dur : statePos;
           final stateDurSec = dur.inMilliseconds / 1000.0;
           final statePosSec = pos.inMilliseconds / 1000.0;
           final prevDurSec = _lastKnownVideoDurationSec > 0
               ? _lastKnownVideoDurationSec
               : (stateDurSec > 0 ? stateDurSec : statePosSec);
+          _lastMidPlaybackErrorAt = null;
+          _lastMidPlaybackError = null;
           unawaited(_saveCurrentProgress(pos, forceCloudReport: true));
           if (sleepTimerMode == -1) {
             unawaited(videoPlayer.pause().catchError((_) {}));
@@ -1353,6 +1394,32 @@ class AppController extends ChangeNotifier {
 
   static double effectiveRateFor(double speed, {required bool isLive}) =>
       isLive ? 1.0 : speed.clamp(0.5, 3.0).toDouble();
+
+  /// 提前 EOF 判定：mpv 的 `eof-reached` 也会在「分片拉取失败 → 流中断」时置真，media_kit 的
+  /// `stream.completed` 因此对中断也照发。对齐安卓 `PlayerSession.brokeOff()`：只有真的播到结尾才算播完。
+  /// - 播放器报的总时长（或已记下的时长）还剩 > max(15s, 5%) 就结束 → 中断；
+  /// - 或结束前 15 秒内刚收到过流/网络类报错 → 中断。
+  static bool isPrematureVideoCompletion({
+    required int positionMs,
+    required int durationMs,
+    required double knownDurationSec,
+    int? lastPlaybackErrorAtMs,
+    int? nowMs,
+  }) {
+    final durMs = durationMs > 0 ? durationMs : (knownDurationSec * 1000).round();
+    final posMs = positionMs < 0 ? 0 : positionMs;
+    if (durMs > 0) {
+      final remaining = durMs - posMs;
+      final threshold = math.max(15000, (durMs / 20).round());
+      if (remaining > threshold) return true;
+    }
+    if (lastPlaybackErrorAtMs != null) {
+      final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+      final delta = now - lastPlaybackErrorAtMs;
+      if (delta >= 0 && delta <= 15000) return true;
+    }
+    return false;
+  }
 
   /// Pure auto-advance resolver used on `videoPlayer.stream.completed` so desktop playback
   /// deterministically steps to the next episode without playlist-index drift or double-advancing.

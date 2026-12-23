@@ -409,6 +409,8 @@ extension AppControllerPlaybackExt on AppController {
     _advancingFromCompletion = false;
     _blackScreenWatchdog?.cancel();
     _lastKnownVideoDurationSec = 0.0;
+    _lastMidPlaybackErrorAt = null;
+    _lastMidPlaybackError = null;
     selectedExternalSubtitleUrl = null;
     subtitlesDisabled = false;
     pendingNextDrama = null;
