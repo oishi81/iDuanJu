@@ -72,6 +72,64 @@ fn music_favorites_export_in_ios_shape_and_round_trip() {
 }
 
 #[test]
+fn music_playback_session_round_trips_and_keeps_newer_timestamp() {
+    use super::music::{playback_play_mode_to_portable, track_to_portable};
+
+    let mut t = temp_store("music_playback");
+    // 两端播放模式口径：桌面 loop/single/shuffle → 跨端 loopAll/loopOne/shuffle
+    assert_eq!(playback_play_mode_to_portable("loop"), "loopAll");
+    assert_eq!(playback_play_mode_to_portable("single"), "loopOne");
+    assert_eq!(playback_play_mode_to_portable("shuffle"), "shuffle");
+
+    let local_track = desktop_track("0039MnYb0qxYhV");
+    t.store.state.music_playback = Some(json!({
+        "track": track_to_portable(&local_track),
+        "queue": [track_to_portable(&local_track)],
+        "index": 0,
+        "positionMs": 53_000,
+        "playMode": "loopOne",
+        "updatedAtMs": 2_000,
+    }));
+    let phone_track = json!({ "id": "kugou:abc", "source": "kugou", "sourceTrackId": "abc", "title": "夜曲",
+        "artist": "周杰伦", "album": "十一月的萧邦", "coverURL": "", "durationSec": 226.0 });
+    let older_remote = json!({
+        "track": phone_track,
+        "queue": [phone_track],
+        "index": 0,
+        "positionMs": 10_000,
+        "playMode": "shuffle",
+        "updatedAtMs": 1_000,
+    });
+    let remote = phone_archive(json!({ "music": { "playback": older_remote } }));
+    let round = sync_round(&mut t.store, Some(&remote), None);
+    let exported = &round.upload["portable"]["music"]["playback"];
+    assert_eq!(exported["track"]["id"], "mf_demo:0039MnYb0qxYhV");
+    assert_eq!(exported["positionMs"], 53_000, "本机会话更新：云端旧会话不能覆盖");
+    assert_eq!(exported["playMode"], "loopOne");
+    assert_eq!(
+        t.store.state.music_playback.as_ref().unwrap()["positionMs"],
+        53_000
+    );
+
+    // 云端更新：采用云端会话（别的设备未播完的进度）
+    let mut phone_newer = older_remote.clone();
+    phone_newer["updatedAtMs"] = json!(9_000);
+    phone_newer["positionMs"] = json!(45_000);
+    let remote2 = phone_archive(json!({ "music": { "playback": phone_newer } }));
+    let round2 = sync_round(&mut t.store, Some(&remote2), None);
+    let exported2 = &round2.upload["portable"]["music"]["playback"];
+    assert_eq!(exported2["track"]["id"], "kugou:abc");
+    assert_eq!(exported2["positionMs"], 45_000);
+    assert_eq!(exported2["playMode"], "shuffle");
+    // 快照视图给 Dart：曲目转回桌面格式，播放模式回桌面口径
+    let view = super::music::playback_session_to_desktop_view(&t.store.state.music_playback.clone().unwrap());
+    assert_eq!(view["track"]["id"], "abc");
+    assert_eq!(view["playMode"], "shuffle");
+    assert_eq!(view["positionMs"], 45_000);
+    assert_eq!(view["queue"].as_array().unwrap().len(), 1);
+}
+
+#[test]
 fn native_sections_only_come_from_the_same_round() {
     let mut t = temp_store("carry");
     let mut old = phone_archive(json!({}));

@@ -445,6 +445,126 @@ extension AppControllerComicMusicExt on AppController {
     }
   }
 
+  /// 从快照/同步回来的播放会话恢复（不自动播）：装队列/曲目/进度/播放模式，音乐页控制栏随之出现。
+  /// 已在本机播着（且已加载过音源）时不打扰。
+  void adoptMusicSession(Map<String, dynamic>? session) {
+    if (session == null) return;
+    if (currentTrack != null && !musicSessionNeedsLoad) return;
+    final ts = (session['updatedAtMs'] as num?)?.toInt() ?? 0;
+    if (musicSessionNeedsLoad && ts <= _musicSessionTs) return;
+    if (currentTrack != null) {
+      // 恢复态：换成时间更新的那份会话
+      currentTrack = null;
+      musicSessionNeedsLoad = false;
+      musicPendingResume = Duration.zero;
+    }
+    _applyMusicSession(session);
+  }
+
+  void _applyMusicSession(Map<String, dynamic> session) {
+    final trackJson = session['track'];
+    if (trackJson is! Map) return;
+    final track = MusicTrack.fromJson(Map<String, dynamic>.from(trackJson));
+    if (track.id.trim().isEmpty) return;
+    final queue = <MusicTrack>[];
+    final rawQ = session['queue'];
+    if (rawQ is List) {
+      for (final e in rawQ) {
+        if (e is Map) queue.add(MusicTrack.fromJson(Map<String, dynamic>.from(e)));
+      }
+    }
+    if (queue.isEmpty) queue.add(track);
+    var idx = (session['index'] as num?)?.toInt() ?? 0;
+    if (idx < 0 || idx >= queue.length) idx = queue.indexWhere((t) => t.uid == track.uid);
+    if (idx < 0) {
+      queue.insert(0, track);
+      idx = 0;
+    }
+    musicQueue = queue;
+    musicQueueIndex = idx;
+    currentTrack = track;
+    final posMs = (session['positionMs'] as num?)?.toInt() ?? 0;
+    musicPosition = Duration(milliseconds: posMs < 0 ? 0 : posMs);
+    musicDuration = Duration(milliseconds: track.durationMs);
+    musicPositionNotifier.value = musicPosition;
+    musicDurationNotifier.value = musicDuration;
+    musicPlaying = false;
+    musicSessionNeedsLoad = true;
+    musicPendingResume = musicPosition;
+    _musicSessionTs = (session['updatedAtMs'] as num?)?.toInt() ?? 0;
+    _musicSessionKey = '';
+    _musicSessionPos = const Duration(seconds: -100);
+    final mode = switch ((session['playMode'] ?? '').toString()) {
+      'single' || 'loopOne' || 'loop_one' => 'single',
+      'shuffle' => 'shuffle',
+      _ => 'loop',
+    };
+    if (settings.musicPlayMode != mode) {
+      unawaited(updateSettings(settings.copyWith(musicPlayMode: mode)));
+    }
+    notifyListeners();
+  }
+
+  /// 播放/暂停统一入口：恢复出来的会话还没解析音源，先解析再按上次进度续播。
+  Future<void> toggleMusicPlayPause() async {
+    final track = currentTrack;
+    if (track == null) return;
+    if (musicSessionNeedsLoad) {
+      final resume = musicPendingResume;
+      musicSessionNeedsLoad = false;
+      await playMusicTrack(track, queue: musicQueue);
+      if (resume.inMilliseconds > 1500 && currentTrack?.uid == track.uid) {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        await musicPlayer.seek(resume);
+        musicPosition = resume;
+        musicPositionNotifier.value = resume;
+      }
+      notifyListeners();
+      return;
+    }
+    await musicPlayer.playOrPause();
+  }
+
+  /// 把播放会话（曲目/队列/进度/播放模式）交给 Rust 落盘，随 `portable.music.playback` 跨端同步。
+  /// [force] = true 忽略去抖（暂停、切歌、退出这类关键时机）。
+  Future<void> saveMusicPlaybackSession({bool force = false}) async {
+    if (core == null || _disposed) return;
+    final track = currentTrack;
+    if (track == null) {
+      if (!force) return;
+      _musicSessionKey = '';
+      _musicSessionPos = const Duration(seconds: -100);
+      try {
+        await core!.invoke('music.save_playback', {'track': null});
+      } catch (_) {}
+      return;
+    }
+    const maxQueue = 60;
+    final pos = musicSessionNeedsLoad ? musicPendingResume : musicPosition;
+    final queue = musicQueue;
+    final rawIndex = musicQueueIndex < 0 ? 0 : musicQueueIndex;
+    final start = queue.length > maxQueue ? (rawIndex - maxQueue ~/ 2).clamp(0, queue.length - maxQueue) : 0;
+    final count = queue.length > maxQueue ? maxQueue : queue.length;
+    final index = (rawIndex - start).clamp(0, count > 0 ? count - 1 : 0);
+    // 先去抖再造队列副本 / 序列化：播放时位置回调每秒数次
+    final key = '${track.uid}|$count|$index|${settings.musicPlayMode}';
+    if (!force && key == _musicSessionKey && (pos - _musicSessionPos).abs() < const Duration(seconds: 15)) {
+      return;
+    }
+    _musicSessionKey = key;
+    _musicSessionPos = pos;
+    final window = queue.length > maxQueue ? queue.sublist(start, start + maxQueue) : queue;
+    try {
+      await core!.invoke('music.save_playback', {
+        'track': track.toJson(),
+        'queue': window.map((t) => t.toJson()).toList(),
+        'index': index,
+        'positionMs': pos.inMilliseconds < 0 ? 0 : pos.inMilliseconds,
+        'playMode': settings.musicPlayMode,
+      });
+    } catch (_) {}
+  }
+
   Future<void> playMusicTrack(
     MusicTrack track, {
     List<MusicTrack>? queue,
@@ -471,6 +591,9 @@ extension AppControllerComicMusicExt on AppController {
     }
     // 新的一次播放：随机模式预定的下一首作废（下一次重新随机）
     _musicShuffleNextUid = '';
+    // 真正开始解析播放了：恢复态标记清掉（续播位置由调用方 seek）
+    musicSessionNeedsLoad = false;
+    musicPendingResume = Duration.zero;
     currentTrack = track;
     _musicPlayGen++;
     final gen = _musicPlayGen;
@@ -527,6 +650,7 @@ extension AppControllerComicMusicExt on AppController {
       }
 
       await _openMusicStream(url, gen);
+      unawaited(saveMusicPlaybackSession(force: true));
       notifyListeners();
 
       // Fetch synced lyrics from native plugin first, then LRCLIB fallback
@@ -783,6 +907,7 @@ extension AppControllerComicMusicExt on AppController {
       _ => 'loop',
     };
     await updateSettings(settings.copyWith(musicPlayMode: next));
+    await saveMusicPlaybackSession(force: true);
     final label = switch (next) {
       'single' => '单曲循环',
       'shuffle' => '随机播放',
@@ -836,6 +961,8 @@ extension AppControllerComicMusicExt on AppController {
     _musicShuffleNextUid = '';
     musicQueue.clear();
     musicQueueIndex = -1;
+    musicSessionNeedsLoad = false;
+    musicPendingResume = Duration.zero;
     currentTrack = null;
     musicPosition = Duration.zero;
     musicDuration = Duration.zero;
@@ -845,6 +972,7 @@ extension AppControllerComicMusicExt on AppController {
     _musicPlayGen++;
     _musicPlayWatchdog?.cancel();
     musicPlayer.stop();
+    unawaited(saveMusicPlaybackSession(force: true));
     notifyListeners();
   }
 

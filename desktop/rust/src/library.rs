@@ -66,6 +66,10 @@ pub struct PersistedState {
     pub music_local_playlists: Vec<MusicPlaylist>,
     #[serde(default)]
     pub deleted_music_playlists: BTreeMap<String, i64>,
+    /// 音乐播放会话（便携格式：`track`/`queue`/`index`/`positionMs`/`playMode`/`updatedAtMs`），
+    /// 本机重启续播 + `portable.music.playback` 跨端续播（按 `updatedAtMs` 取胜）。
+    #[serde(default)]
+    pub music_playback: Option<Value>,
     #[serde(default)]
     pub account_profiles: HashMap<String, PluginAccountProfile>,
     /// PC novel shelf (`type: "novel"` plugin books opened on this device).
@@ -98,6 +102,7 @@ impl Default for PersistedState {
             music_favorites: Vec::new(),
             music_local_playlists: Vec::new(),
             deleted_music_playlists: BTreeMap::new(),
+            music_playback: None,
             account_profiles: HashMap::new(),
             novel_shelf: Vec::new(),
             tg_channels: Vec::new(),
@@ -705,6 +710,18 @@ impl LibraryStore {
                     if !self.state.deleted_music_playlists.is_empty() {
                         merge_music_playlist_deleted_tombstones(mobj, &self.state.deleted_music_playlists);
                     }
+                    // 播放会话（跨端续播）：时间戳新的那份留下；恢复阶段已按 LWW 写回 state
+                    if let Some(pb) = self.state.music_playback.as_ref().filter(|v| v.is_object()) {
+                        let local_ts = pb.get("updatedAtMs").and_then(|v| v.as_i64()).unwrap_or(0);
+                        let remote_ts = mobj
+                            .get("playback")
+                            .and_then(|v| v.get("updatedAtMs"))
+                            .and_then(|v| v.as_i64())
+                            .unwrap_or(0);
+                        if local_ts >= remote_ts {
+                            mobj.insert("playback".into(), pb.clone());
+                        }
+                    }
                 }
                 pobj.insert("music".into(), music_obj);
                 pobj.insert("desktopMusicPlugins".into(), json!(self.state.music_plugins));
@@ -1175,6 +1192,25 @@ impl LibraryStore {
                 }
                 dedup_local_music_favorites(&mut self.state.music_favorites);
                 dedup_local_music_playlists(&mut self.state.music_local_playlists);
+                // 播放会话（曲目/队列/进度/播放模式）：两端都按 updatedAtMs 取胜（LWW），本机较新则保留本机
+                if let Some(pb) = music.get("playback").filter(|v| v.is_object()) {
+                    let inc_ts = pb.get("updatedAtMs").and_then(|v| v.as_i64()).unwrap_or(0);
+                    let cur_ts = self
+                        .state
+                        .music_playback
+                        .as_ref()
+                        .and_then(|v| v.get("updatedAtMs"))
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(0);
+                    let usable = pb
+                        .get("track")
+                        .and_then(|t| t.get("id"))
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|s| !s.trim().is_empty());
+                    if usable && inc_ts > cur_ts {
+                        self.state.music_playback = Some(pb.clone());
+                    }
+                }
             }
             if let Some(arr) = portable.get("desktopMusicPlugins").and_then(|v| v.as_array()) {
                 for item in arr {

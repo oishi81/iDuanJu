@@ -232,12 +232,10 @@ class WebDAVSync(private val ctx: Context) {
         }
     }
 
-    suspend fun autoSyncIfNeeded(minIntervalMs: Long = 90_000L) {
+    suspend fun autoSyncIfNeeded(minIntervalMs: Long = AUTO_SYNC_THROTTLE_MS) {
         val config = savedConfig
         if (!config.auto || !config.complete || busy != null) return
-        val now = System.currentTimeMillis()
-        if (now - lastAutoAt < minIntervalMs) return
-        lastAutoAt = now
+        if (System.currentTimeMillis() - lastAutoAt < minIntervalMs) return
         val target = try {
             config.target()
         } catch (e: SyncException) {
@@ -246,6 +244,8 @@ class WebDAVSync(private val ctx: Context) {
         }
         try {
             syncTarget(target)
+            // 成功后再生效节流：失败（如后台断网）时下一次生命周期事件立刻重试，不用等满 90 秒。
+            lastAutoAt = System.currentTimeMillis()
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -344,6 +344,10 @@ class WebDAVSync(private val ctx: Context) {
 
     companion object {
         const val SYNC_FILE_NAME = "sync.idjbackup"
+        /** 启动自动同步的节流窗口：挡住启动后立刻切后台的重复同步。 */
+        const val AUTO_SYNC_THROTTLE_MS = 90_000L
+        /** 切后台（ON_STOP）自动同步的节流窗口：只挡住连点切换，让「改完设置立刻退出」也能上传。 */
+        const val EXIT_SYNC_THROTTLE_MS = 5_000L
         private const val PREFS_NAME = "webdav"
         private const val KEY_URL = "stv.webdav.url"
         private const val KEY_USER = "stv.webdav.user"

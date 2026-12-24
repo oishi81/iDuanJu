@@ -122,7 +122,11 @@ fun RootScreen(initialRoute: String? = null) {
                 app.iduanju.music.AppAudioArbiter.appInForeground = true
             } else if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
                 app.iduanju.music.AppAudioArbiter.appInForeground = false
-                rootScope.launch { webdav.autoSyncIfNeeded() }
+                rootScope.launch {
+                    // 先把音乐播放会话（曲目/队列/进度/播放模式）落盘，再同步，保证这次退出带的是最新状态。
+                    runCatching { app.iduanju.IdjApp.instance.musicPlayer.persistSession(force = true) }
+                    webdav.autoSyncIfNeeded(app.iduanju.data.WebDAVSync.EXIT_SYNC_THROTTLE_MS)
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(obs)

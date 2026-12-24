@@ -82,7 +82,10 @@ private fun TvAutoSync() {
                 if (sawFirstStart) plugins.autoRefreshSubscriptionsIfNeeded()
                 sawFirstStart = true
             } else if (event == Lifecycle.Event.ON_STOP) {
-                scope.launch { webdav.autoSyncIfNeeded() }
+                scope.launch {
+                    runCatching { IdjApp.instance.musicPlayer.persistSession(force = true) }
+                    webdav.autoSyncIfNeeded(app.iduanju.data.WebDAVSync.EXIT_SYNC_THROTTLE_MS)
+                }
             }
         }
         owner.lifecycle.addObserver(observer)

@@ -107,7 +107,15 @@ class MusicPlayerController(
         private set
     var statusMessage by mutableStateOf<String?>(null)
         private set
-    var playMode by mutableStateOf(MusicPlayMode.LOOP_ALL)
+    private var playModeState by mutableStateOf(MusicPlayMode.LOOP_ALL)
+    /** 播放模式：改动同时落盘/进同步会话（跨端一致）。 */
+    var playMode: MusicPlayMode
+        get() = playModeState
+        set(value) {
+            if (playModeState == value) return
+            playModeState = value
+            persistSession()
+        }
     var playbackRate by mutableFloatStateOf(1.0f)
         private set
     var showFullPlayer by mutableStateOf(false)
@@ -131,6 +139,13 @@ class MusicPlayerController(
     private var failureRetryCount = 0
     private var autoSkipStreak = 0
     private var previewUpgradedTrackId: String? = null
+    /** 从会话恢复、尚未解析音源时的续播位置（秒）；真正的播放从 [startTrack] 的 resumeSec 消费它。 */
+    private var pendingResumeSec: Double = 0.0
+    /** 恢复态：队列/曲目来自会话，exo 还没建立（点播放先解析音源并按 [pendingResumeSec] 续播）。 */
+    private var sessionNeedsLoad: Boolean = false
+    /** 会话落盘去抖：会话键（曲目/队列长度/索引/模式）相同且进度差 < [SESSION_SAVE_INTERVAL_SEC] 秒就不重复写。 */
+    private var lastSavedSessionKey: String = ""
+    private var lastSavedSessionSec: Double = -100.0
 
     private var exo: ExoPlayer? = null
     internal var mediaSession: MediaSession? = null
@@ -174,6 +189,8 @@ class MusicPlayerController(
                 appCtx.registerReceiver(noisyReceiver, filter)
             }
         }
+        // 上次播放会话（本机落盘或同步回来的）→ 音乐页直接有播放控制栏，点播放才解析音源并续播（不自动出声）。
+        runCatching { restoreSession(store.playbackSession) }
     }
 
     private fun ensurePlayer(): ExoPlayer {
@@ -218,6 +235,7 @@ class MusicPlayerController(
                         currentTime = posSec
                         if (showFullPlayer) updateActiveLyric(posSec)
                     }
+                    persistSession(force = true)
                 }
             }
 
@@ -337,6 +355,7 @@ class MusicPlayerController(
                 }
                 if (showFullPlayer) updateActiveLyric(posSec)
                 maybePreResolveNext(posSec)
+                persistSession()
                 delay(250)
             }
             pollJob = null
@@ -363,9 +382,97 @@ class MusicPlayerController(
         startTrack(track)
     }
 
+    /**
+     * 恢复播放会话：只装队列/曲目/进度/播放模式，不解析音源、不自动播放。
+     * 控制栏（[hasActiveSession]）随之出现，点播放由 [togglePlayPause] 按 [pendingResumeSec] 续播。
+     */
+    internal fun restoreSession(session: app.iduanju.data.MusicPlaybackSession?) {
+        if (session == null || currentTrack != null) return
+        val queueTracks = session.queue.toMutableList()
+        val idxInQueue = queueTracks.indexOfFirst { it.id == session.track.id }
+        if (idxInQueue >= 0) {
+            // 会话里的曲目元数据最新（带音质/权益），覆盖队列里那份
+            queueTracks[idxInQueue] = session.track
+        } else {
+            val insertAt = session.index.coerceIn(0, queueTracks.size)
+            queueTracks.add(insertAt, session.track)
+        }
+        queue = queueTracks
+        currentIndex = queueTracks.indexOfFirst { it.id == session.track.id }.coerceAtLeast(0)
+        playModeState = session.playMode
+        currentTrack = session.track
+        currentTime = session.positionSec.coerceAtLeast(0.0)
+        duration = session.track.duration.coerceAtLeast(1.0)
+        miniBarDismissed = false
+        sessionNeedsLoad = true
+        pendingResumeSec = currentTime
+        lastSavedSessionKey = ""
+        lastSavedSessionSec = -100.0
+    }
+
+    /** 同步合并后拿到更新的会话：本机还没真正播起来（空会话或仍是恢复态）才采用，播放中不打扰。 */
+    internal fun adoptSyncedSession(session: app.iduanju.data.MusicPlaybackSession?) {
+        if (session == null) return
+        if (currentTrack != null && !sessionNeedsLoad) return
+        if (sessionNeedsLoad && currentTrack?.id == session.track.id &&
+            kotlin.math.abs(pendingResumeSec - session.positionSec) < 1.0 &&
+            playMode == session.playMode
+        ) return
+        currentTrack = null
+        sessionNeedsLoad = false
+        pendingResumeSec = 0.0
+        restoreSession(session)
+    }
+
+    /**
+     * 把当前会话（曲目/队列 id/进度/播放模式）落盘并交给 `portable.music.playback`。
+     * [force] = true 时忽略去抖（退出、暂停这类关键时机）。
+     */
+    internal fun persistSession(force: Boolean = false) {
+        val track = currentTrack
+        if (track == null) {
+            if (store.playbackSession != null) store.savePlaybackSession(null)
+            lastSavedSessionKey = ""
+            lastSavedSessionSec = -100.0
+            return
+        }
+        val posSec = if (sessionNeedsLoad) pendingResumeSec else currentTime.coerceAtLeast(0.0)
+        val max = app.iduanju.data.MusicPlaybackSessionStore.MAX_QUEUE_TRACKS
+        val start = if (queue.size > max) (currentIndex - max / 2).coerceIn(0, queue.size - max) else 0
+        val count = minOf(queue.size, max)
+        val idx = (currentIndex - start).coerceIn(0, (count - 1).coerceAtLeast(0))
+        // 先去抖再造队列副本 / 序列化：播放时 poller 每 250ms 调一次这里
+        val key = "${track.id}|$count|$idx|${playMode.name}"
+        if (!force && key == lastSavedSessionKey && kotlin.math.abs(posSec - lastSavedSessionSec) < SESSION_SAVE_INTERVAL_SEC) return
+        lastSavedSessionKey = key
+        lastSavedSessionSec = posSec
+        val tracks = if (queue.size <= max) queue.toList() else queue.subList(start, start + max).toList()
+        store.savePlaybackSession(
+            app.iduanju.data.MusicPlaybackSession(
+                track = track,
+                queue = tracks,
+                index = idx,
+                positionSec = posSec,
+                playMode = playMode,
+                updatedAtMs = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    private companion object {
+        /** 会话进度落盘间隔（秒）：播放中每次 tick 都过一遍去抖，够用且不折腾闪存。 */
+        const val SESSION_SAVE_INTERVAL_SEC = 15.0
+    }
+
     fun togglePlayPause() {
-        val p = exo ?: return
-        if (currentTrack == null) return
+        val track = currentTrack ?: return
+        val p = exo
+        if (p == null || sessionNeedsLoad) {
+            // 恢复出来的会话还没解析音源：按保存的进度续播
+            sessionNeedsLoad = false
+            startTrack(track, resumeSec = pendingResumeSec)
+            return
+        }
         if (p.isPlaying) {
             pauseImmediate()
             AppAudioArbiter.clearPendingResume()
@@ -426,8 +533,10 @@ class MusicPlayerController(
     fun seekTo(seconds: Double) {
         val clamped = seconds.coerceIn(0.0, duration.coerceAtLeast(0.1))
         currentTime = clamped
+        if (sessionNeedsLoad) pendingResumeSec = clamped
         exo?.seekTo((clamped * 1000.0).toLong())
         updateActiveLyric(clamped)
+        persistSession()
     }
 
     fun switchToAlternative(alt: MusicAlternative) {
@@ -544,6 +653,7 @@ class MusicPlayerController(
         queue = next
         // 队列变了：随机模式预定的下一首作废（预解析会按新的下一首重来）
         shuffleNextId = null
+        persistSession(force = true)
         statusMessage = "已加入下一首：${track.title}"
     }
 
@@ -564,6 +674,7 @@ class MusicPlayerController(
             showFullPlayer = false
             miniBarDismissed = true
             AppAudioArbiter.clearPendingResume()
+            persistSession(force = true)
             runCatching { appCtx.stopService(Intent(appCtx, MusicPlaybackService::class.java)) }
             return
         }
@@ -626,7 +737,7 @@ class MusicPlayerController(
         }
     }
 
-    private fun startTrack(track: MusicTrack) {
+    private fun startTrack(track: MusicTrack, resumeSec: Double = 0.0) {
         activeLoadJob?.cancel()
         fadeJob?.cancel()
         // 切歌：取走上一首预解析好的结果（命中就直接用），并作废仍在途的预解析（不打断已到手的结果）
@@ -637,12 +748,15 @@ class MusicPlayerController(
         isPlaying = false
         previewUpgradedTrackId = null
         currentTrack = track
-        currentTime = 0.0
+        sessionNeedsLoad = false
+        pendingResumeSec = 0.0
+        currentTime = resumeSec.coerceAtLeast(0.0)
         duration = track.duration.coerceAtLeast(1.0)
         lyrics = emptyList()
         activeLyricIndex = 0
         statusMessage = null
         isLoading = true
+        persistSession(force = true)
 
         AppAudioArbiter.claim(AppAudioArbiter.Owner.MUSIC)
         store.recordRecent(track)
@@ -680,7 +794,7 @@ class MusicPlayerController(
             }
 
             if (resolved != null) {
-                loadResolved(resolved, track)
+                loadResolved(resolved, track, seekSec = resumeSec)
                 if (!resolved.isCached && !resolved.url.startsWith("file://") && resolved.entitlement == MusicEntitlement.FULL) {
                     backgroundCacheIfEligible(resolved.url, resolved.headers, track)
                 }
@@ -765,6 +879,7 @@ class MusicPlayerController(
         } else if (resolved.entitlement == MusicEntitlement.PREVIEW) {
             statusMessage = "当前歌曲仅返回试听片段，可点「换源」切其他平台或登录账号"
         }
+        persistSession(force = true)
         runCatching { appCtx.startService(Intent(appCtx, MusicPlaybackService::class.java)) }
     }
 
@@ -879,8 +994,14 @@ class MusicPlayerController(
     }
 
     fun fadeInAndResume() {
-        if (currentTrack == null) return
-        val p = exo ?: return
+        val track = currentTrack ?: return
+        val p = exo
+        if (p == null || sessionNeedsLoad) {
+            // 恢复态：直接按上次进度开始解析播放
+            sessionNeedsLoad = false
+            startTrack(track, resumeSec = pendingResumeSec)
+            return
+        }
         fadeJob?.cancel()
         fadeJob = scope.launch {
             p.volume = 0.05f
@@ -899,6 +1020,7 @@ class MusicPlayerController(
         fadeJob?.cancel()
         exo?.pause()
         isPlaying = false
+        persistSession(force = true)
     }
 
     private fun backgroundCacheIfEligible(url: String, headers: Map<String, String>, track: MusicTrack) {

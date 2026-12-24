@@ -633,3 +633,64 @@ pub fn dedup_local_music_playlists(list: &mut Vec<MusicPlaylist>) -> bool {
     *list = out;
     changed
 }
+
+// ==================== 播放会话（跨端续播） ====================
+
+/// `portable.music.playback.queue` 最多带多少首（当前曲目附近），避免整张千首歌单塞进归档。
+pub const MAX_PLAYBACK_QUEUE: usize = 60;
+
+/// 桌面口径（`loop` / `single` / `shuffle`）→ 跨端统一口径（与 iOS `MusicPlayMode` rawValue 一致）。
+pub fn playback_play_mode_to_portable(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "single" | "loopone" | "loop_one" | "loop1" | "one" => "loopOne".to_string(),
+        "shuffle" => "shuffle".to_string(),
+        _ => "loopAll".to_string(),
+    }
+}
+
+/// 跨端统一口径 → 桌面口径（`AppSettings.music_play_mode` 用 `loop` / `single` / `shuffle`）。
+pub fn playback_play_mode_from_portable(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "loopone" | "loop_one" | "single" => "single".to_string(),
+        "shuffle" => "shuffle".to_string(),
+        _ => "loop".to_string(),
+    }
+}
+
+/// 便携播放会话 → 桌面视图（`library.snapshot.musicPlayback`，曲目为桌面格式，播放模式为桌面口径）。
+/// 没有可用曲目时返回 `null`。
+pub fn playback_session_to_desktop_view(pb: &Value) -> Value {
+    let Some(track) = pb.get("track").and_then(track_from_portable) else {
+        return Value::Null;
+    };
+    let queue: Vec<MusicTrack> = pb
+        .get("queue")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(track_from_portable).collect())
+        .unwrap_or_default();
+    let mut queue_json: Vec<Value> = queue
+        .iter()
+        .filter_map(|t| serde_json::to_value(t).ok())
+        .collect();
+    if queue_json.is_empty() {
+        if let Ok(v) = serde_json::to_value(&track) {
+            queue_json.push(v);
+        }
+    }
+    let index = pb
+        .get("index")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0)
+        .max(0)
+        .min(queue_json.len().saturating_sub(1) as i64);
+    json!({
+        "track": serde_json::to_value(&track).unwrap_or(Value::Null),
+        "queue": queue_json,
+        "index": index,
+        "positionMs": pb.get("positionMs").and_then(|v| v.as_i64()).unwrap_or(0).max(0),
+        "playMode": playback_play_mode_from_portable(
+            pb.get("playMode").and_then(|v| v.as_str()).unwrap_or("loopAll")
+        ),
+        "updatedAtMs": pb.get("updatedAtMs").and_then(|v| v.as_i64()).unwrap_or(0),
+    })
+}

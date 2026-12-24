@@ -11,7 +11,9 @@ use crate::music_runtime::{
 use crate::plugin_runtime::invoke_idj1;
 use crate::proxy::ProxyTicket;
 use crate::security::{is_blocked_private_host, is_safe_playback_url};
-use crate::sync::music::canonical_track_key;
+use crate::sync::music::{
+    canonical_track_key, playback_play_mode_to_portable, track_to_portable, MAX_PLAYBACK_QUEUE,
+};
 use futures_util::future::join_all;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -1771,6 +1773,61 @@ impl CoreEngine {
             .await
             .map(|l| json!(l))
             .map_err(|e| ("E_NOT_FOUND".into(), e))
+    }
+
+    // ==================== 播放会话（跨端续播） ====================
+
+    /// 保存播放会话：Dart 传桌面格式的 `track`/`queue`，转成便携格式（与手机端同一套 id 规则）后落盘；
+    /// 同步时随 `portable.music.playback` 走 updatedAtMs 取胜（LWW）。`track` 为空表示清空会话。
+    pub(super) fn music_save_playback(&self, p: Value) -> Result<Value, (String, String)> {
+        let track_val = p.get("track").cloned().unwrap_or(Value::Null);
+        if !track_val.is_object() {
+            let mut s = self.store.write();
+            if s.state.music_playback.take().is_some() {
+                s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
+            }
+            return Ok(json!({ "saved": false }));
+        }
+        let track: MusicTrack =
+            serde_json::from_value(track_val).map_err(|e| ("E_PARSE".into(), e.to_string()))?;
+        let queue: Vec<MusicTrack> = p
+            .get("queue")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| serde_json::from_value::<MusicTrack>(v.clone()).ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut queue_portable: Vec<Value> = if queue.is_empty() {
+            vec![track_to_portable(&track)]
+        } else {
+            queue.iter().take(MAX_PLAYBACK_QUEUE).map(track_to_portable).collect()
+        };
+        let track_portable = track_to_portable(&track);
+        if !queue_portable.iter().any(|t| t.get("id") == track_portable.get("id")) {
+            queue_portable.insert(0, track_portable.clone());
+        }
+        let index = p
+            .get("index")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0)
+            .max(0)
+            .min(queue_portable.len().saturating_sub(1) as i64);
+        let session = json!({
+            "track": track_portable,
+            "queue": queue_portable,
+            "index": index,
+            "positionMs": p.get("positionMs").and_then(|v| v.as_i64()).unwrap_or(0).max(0),
+            "playMode": playback_play_mode_to_portable(
+                p.get("playMode").and_then(|v| v.as_str()).unwrap_or("loop")
+            ),
+            "updatedAtMs": chrono::Utc::now().timestamp_millis(),
+        });
+        let mut s = self.store.write();
+        s.state.music_playback = Some(session);
+        s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
+        Ok(json!({ "saved": true }))
     }
 
     // ==================== Desktop Local Custom Playlists ====================

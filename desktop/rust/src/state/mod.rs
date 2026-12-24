@@ -495,6 +495,10 @@ impl CoreEngine {
                     "favorites": favorites,
                     "musicFavorites": s.state.music_favorites,
                     "musicLocalPlaylists": s.state.music_local_playlists,
+                    "musicPlayback": match s.state.music_playback.as_ref() {
+                        Some(pb) => crate::sync::music::playback_session_to_desktop_view(pb),
+                        None => serde_json::Value::Null,
+                    },
                     "accountProfiles": s.state.account_profiles,
                     "proxyStatus": crate::net_proxy::proxy_status_json(),
                     "settings": s.state.settings,
@@ -1334,6 +1338,7 @@ impl CoreEngine {
                 }))
             }
             "music.local_playlists" => Ok(self.music_local_playlists()),
+            "music.save_playback" | "music.savePlayback" => self.music_save_playback(p),
             "music.create_playlist" => {
                 let name = str_p("name");
                 let initial_track: Option<MusicTrack> = match p.get("track") {

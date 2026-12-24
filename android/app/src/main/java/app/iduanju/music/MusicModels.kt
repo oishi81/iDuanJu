@@ -2,6 +2,8 @@ package app.iduanju.music
 
 import android.content.Context
 import androidx.compose.runtime.getValue
+import app.iduanju.data.MusicPlaybackSession
+import app.iduanju.data.MusicPlaybackSessionStore
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -586,6 +588,10 @@ class MusicStore(private val ctx: Context) {
         private set
     var cachedCount by mutableStateOf(0)
         private set
+    private val playbackSessionStore = MusicPlaybackSessionStore(ctx)
+    /** 上次播放会话（曲目/队列/进度/播放模式）：本机重启续播 + `portable.music.playback` 跨端续播。 */
+    internal var playbackSession by mutableStateOf<MusicPlaybackSession?>(null)
+        private set
 
     init {
         reloadFromPrefs()
@@ -616,7 +622,13 @@ class MusicStore(private val ctx: Context) {
         // Zero built-in online music platforms: only external `type: "music"` plugins + personal NAS + LX scripts.
         val loadedSources = loadList(SOURCES_KEY, object : TypeToken<List<MusicSourcePref>>() {})
         sourcePrefs = loadedSources.orEmpty().filter { it.kind == MusicSourceKind.PLUGIN }
+        playbackSession = playbackSessionStore.load()
         AppAudioArbiter.reloadFromPrefs()
+    }
+
+    internal fun savePlaybackSession(session: MusicPlaybackSession?) {
+        playbackSession = session
+        playbackSessionStore.save(session)
     }
 
     val enabledOnlineSources: List<MusicSourceKind>

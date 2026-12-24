@@ -378,6 +378,12 @@ class AppController extends ChangeNotifier {
   String _musicActiveUrl = '';
   int _musicPlayGen = 0;
   int _musicAutoSkipStreak = 0;
+  /// 音乐播放会话（跨端续播）：恢复出来的会话还没解析音源 / 待续播位置 / 落盘去抖。
+  bool musicSessionNeedsLoad = false;
+  Duration musicPendingResume = Duration.zero;
+  String _musicSessionKey = '';
+  Duration _musicSessionPos = const Duration(seconds: -100);
+  int _musicSessionTs = 0;
   bool _musicHealing = false;
   Timer? _musicPlayWatchdog;
   // 下一首预解析（剩余 60 秒）：桌面端解析要过插件 / 洛雪沙箱，动辄 10~35 秒，提前解析好切歌才不空等
@@ -518,6 +524,7 @@ class AppController extends ChangeNotifier {
         if (_disposed) return;
         musicPlaying = p;
         if (p) _musicAutoSkipStreak = 0;
+        if (!p) unawaited(saveMusicPlaybackSession(force: true));
         notifyListeners();
       }),
     );
@@ -527,6 +534,7 @@ class AppController extends ChangeNotifier {
         musicPosition = pos;
         musicPositionNotifier.value = pos;
         _maybePrefetchNextMusic(pos);
+        unawaited(saveMusicPlaybackSession());
       }),
     );
     _subs.add(

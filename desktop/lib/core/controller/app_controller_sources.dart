@@ -531,6 +531,9 @@ extension AppControllerSourcesExt on AppController {
   }
 
   Future<void> hideToTray() async {
+    // 关窗到托盘等价于「退到后台」：会话落盘 + 自动同步一次（与安卓 ON_STOP 对齐）
+    unawaited(saveMusicPlaybackSession(force: true).catchError((_) {}));
+    unawaited(autoSyncWebDavOnExit().catchError((_) {}));
     try {
       await windowManager.hide();
       showToast('已最小化到系统托盘，点击托盘图标可随时恢复');
@@ -554,6 +557,13 @@ extension AppControllerSourcesExt on AppController {
     _quitting = true;
     try {
       await persistMiniWindowBounds();
+    } catch (_) {}
+    // 退出前把播放会话落盘并把最新状态同步到云端（开启自动同步时），失败不阻塞退出
+    try {
+      await saveMusicPlaybackSession(force: true).timeout(const Duration(seconds: 3));
+    } catch (_) {}
+    try {
+      await autoSyncWebDavOnExit();
     } catch (_) {}
     try {
       await videoPlayer.stop();
@@ -1044,6 +1054,10 @@ extension AppControllerSourcesExt on AppController {
     );
     if (novelPluginId == null || !novelPlugins.any((p) => p.id == novelPluginId)) {
       novelPluginId = novelPlugins.isEmpty ? null : novelPlugins.first.id;
+    }
+    // 播放会话（跨端续播）：本机还没播着时采用快照里时间更新的那份（启动恢复 / 同步带回）
+    if (data['musicPlayback'] is Map) {
+      adoptMusicSession(Map<String, dynamic>.from(data['musicPlayback'] as Map));
     }
     notifyListeners();
     await loadNovelShelf();

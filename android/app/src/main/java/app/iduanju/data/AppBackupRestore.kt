@@ -606,6 +606,15 @@ private fun AppBackup.mergePortable(ctx: Context, app: IdjApp, portable: JSONObj
         )
         ms.applyMergedState(merged)
 
+        // 播放会话（当前曲目/队列/进度/播放模式）：按 updatedAtMs 取胜；本机正在播或已加载时不打扰播放器
+        val localPlayback = ms.playbackSession
+        val incPlayback = MusicPlaybackSessionStore.decode(mObj.optJSONObject("playback"))
+        val mergedPlayback = MusicPlaybackSessionStore.merge(localPlayback, incPlayback)
+        if (mergedPlayback != null && mergedPlayback != localPlayback) {
+            ms.savePlaybackSession(mergedPlayback)
+            app.musicPlayer.adoptSyncedSession(mergedPlayback)
+        }
+
         val lxList = ArrayList<LXMusicSourceConfig>()
         mObj.optJSONArray("lxSources")?.let { arr ->
             for (i in 0 until arr.length()) {

@@ -73,7 +73,7 @@ class TrayService with TrayListener, WindowListener {
         if (ctrl.hasActiveVideo) {
           await ctrl.videoPlayer.playOrPause();
         } else if (ctrl.currentTrack != null) {
-          await ctrl.musicPlayer.playOrPause();
+          await ctrl.toggleMusicPlayPause();
         }
         break;
       case 'toggle_mini':

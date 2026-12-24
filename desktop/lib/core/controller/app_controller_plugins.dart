@@ -1247,6 +1247,30 @@ extension AppControllerPluginsExt on AppController {
     }
   }
 
+  /// 退出 / 最小化到托盘前自动同步一次（与安卓 ON_STOP 对齐）：12 秒超时，失败只记状态不阻塞退出。
+  Future<void> autoSyncWebDavOnExit() async {
+    if (core == null || _disposed || webdavSyncing) return;
+    final wd = settings.webdav;
+    if (wd == null || wd['autoSync'] != true) return;
+    final url = (wd['url'] ?? '').toString().trim();
+    if (url.isEmpty) return;
+    webdavSyncing = true;
+    try {
+      await core!.invoke('sync.webdav_sync', {'config': wd}).timeout(const Duration(seconds: 12));
+      if (_disposed) return;
+      invalidateDiscoverCaches();
+      await refreshSnapshot();
+      webdavStatusOk = true;
+      webdavStatusMessage = '退出前自动同步已完成';
+    } catch (e) {
+      webdavStatusOk = false;
+      webdavStatusMessage =
+          '退出前自动同步失败：${e.toString().replaceFirst(RegExp(r'^\[[^\]]+\]\s*'), '')}';
+    } finally {
+      webdavSyncing = false;
+    }
+  }
+
   Future<bool> testAndSaveWebDav(Map<String, dynamic> cfg) async {
     if (core == null || webdavSyncing) return false;
     webdavSyncing = true;

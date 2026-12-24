@@ -198,7 +198,7 @@ class CodaDesktopMiniPlayerPill extends StatelessWidget {
                 constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
                 iconSize: 24,
                 tooltip: ctrl.musicPlaying ? '暂停' : '播放',
-                onPressed: () => ctrl.musicPlayer.playOrPause(),
+                onPressed: () => ctrl.toggleMusicPlayPause(),
                 icon: Icon(
                   ctrl.musicPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
                   color: c.text,
@@ -885,7 +885,7 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
                           icon: ctrl.musicPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
                           size: 42,
                           tooltip: ctrl.musicPlaying ? '暂停' : '播放',
-                          onTap: () => ctrl.musicPlayer.playOrPause(),
+                          onTap: () => ctrl.toggleMusicPlayPause(),
                         ),
                         _CodaTransportIconBtn(
                           icon: Icons.fast_forward_rounded,

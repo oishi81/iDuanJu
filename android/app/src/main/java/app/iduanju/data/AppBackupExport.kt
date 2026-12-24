@@ -467,6 +467,8 @@ private fun AppBackup.buildPortable(ctx: Context, app: IdjApp): JSONObject {
             }
     }))
     musicObj.put("syncMeta", runCatching { JSONObject(gson.toJson(ms.syncMeta)) }.getOrDefault(JSONObject()))
+    // 播放会话（当前曲目/队列/进度/播放模式）：跨端续播，按 updatedAtMs 取胜（见 MusicPlaybackSessionStore.merge）
+    ms.playbackSession?.let { musicObj.put("playback", MusicPlaybackSessionStore.encode(it)) }
     musicObj.put("lxSources", JSONArray(lx.sources.map { item ->
         JSONObject()
             .put("id", item.id)
