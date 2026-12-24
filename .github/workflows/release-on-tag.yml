@@ -167,7 +167,9 @@ jobs:
 
   desktop-macos-intel:
     name: build PC macOS DMG (Intel x86_64)
-    runs-on: macos-15-intel
+    # macos-15-intel 的 x86_64 托管池长期排不到机器（2026-12-23 连续 4 次、队列里最长 21h 无 runner），
+    # 临时改用同为 x86_64 的 macos-26-intel（标准免费 runner，默认 Xcode 26.6，合法部署目标含 10.13）。
+    runs-on: macos-26-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
