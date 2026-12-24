@@ -146,8 +146,8 @@ jobs:
 
   desktop-macos-intel:
     name: PC macOS DMG (Intel x86_64)
-    runs-on: macos-15-intel
-    timeout-minutes: 60
+    runs-on: macos-26-intel
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

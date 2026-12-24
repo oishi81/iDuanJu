@@ -167,10 +167,11 @@ jobs:
 
   desktop-macos-intel:
     name: build PC macOS DMG (Intel x86_64)
-    # macos-15-intel 的 x86_64 托管池长期排不到机器（2026-12-23 连续 4 次、队列里最长 21h 无 runner），
-    # 临时改用同为 x86_64 的 macos-26-intel（标准免费 runner，默认 Xcode 26.6，合法部署目标含 10.13）。
+    # 固定用 macos-26-intel（标准免费 x86_64 runner；macos-15-intel 池 2026-12-23 连续 4 次、队列里最长 21h 拿不到机器）。
+    # 默认 Xcode 26.6，合法部署目标下限 10.13，MACOSX_DEPLOYMENT_TARGET=10.15 仍可编；别升到 Xcode 27（下限 macOS 12）。
     runs-on: macos-26-intel
-    timeout-minutes: 60
+    # macos-26 是新 rust-cache key（冷缓存时 cargo 全量重编 ~25min）+ DMG 构建 ~30min，60 分钟会撞上限
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
