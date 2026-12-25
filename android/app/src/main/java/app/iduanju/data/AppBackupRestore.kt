@@ -612,7 +612,8 @@ private fun AppBackup.mergePortable(ctx: Context, app: IdjApp, portable: JSONObj
         val mergedPlayback = MusicPlaybackSessionStore.merge(localPlayback, incPlayback)
         if (mergedPlayback != null && mergedPlayback != localPlayback) {
             ms.savePlaybackSession(mergedPlayback)
-            app.musicPlayer.adoptSyncedSession(mergedPlayback)
+            // 播放器状态要在主线程改（快照状态被后台线程改可能不触发重组，迷你条就不会出现）
+            withContext(Dispatchers.Main) { app.musicPlayer.adoptSyncedSession(mergedPlayback) }
         }
 
         val lxList = ArrayList<LXMusicSourceConfig>()

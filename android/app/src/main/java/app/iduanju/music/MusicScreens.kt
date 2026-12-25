@@ -89,6 +89,22 @@ import java.util.Locale
 
 internal data class MusicCatalogSource(val id: String, val name: String, val version: String)
 
+/** 内置直连榜单/歌单的平台（与 `MusicProviderHub.fetchCharts` 里的 `builtin:<tag>` 对应）。 */
+private val BUILTIN_MUSIC_SOURCES = listOf(
+    Triple("builtin:kugou", "酷狗音乐", "kugou"),
+    Triple("builtin:netease", "网易云音乐", "netease"),
+    Triple("builtin:qq", "QQ 音乐", "qq"),
+)
+
+/**
+ * 只为「已装插件里没有任何一个属于该平台」的内置源建目录项 —— 避免和用户的 QQ音乐 / 网易云插件
+ * 出现两个同名筛选胶囊；已被插件覆盖的平台，内置榜单会归到那个插件的名下（见 fetchCharts）。
+ */
+internal fun builtinCatalogSources(installed: List<MusicCatalogSource>): List<MusicCatalogSource> =
+    BUILTIN_MUSIC_SOURCES.filter { (_, _, tag) ->
+        installed.none { MusicProviderHub.musicPlatformTagOf(it.name) == tag }
+    }.map { MusicCatalogSource(it.first, it.second, "builtin") }
+
 internal enum class MusicSubTab(val label: String, val icon: ImageVector) {
     DISCOVER("推荐", Icons.Rounded.Home),
     CHARTS("探索", Icons.Rounded.Explore),
@@ -172,10 +188,12 @@ fun MusicHomePage(
         .map { MusicCatalogSource(it.id, it.name, it.version) } +
         IdjApp.instance.musicFreeStore.enabledPlugins()
             .map { MusicCatalogSource(it.pluginID, it.name, it.version) }
-    val enabledSourcesKey = installedMusicPlugins.joinToString(",") { "${it.id}:${it.version}" }
+    // 内置直连榜单（酷狗 / 网易云 / QQ）补在已装插件后面：插件没打开的频道仍是「暂未安装音乐插件」。
+    val catalogSources = if (installedMusicPlugins.isEmpty()) emptyList() else installedMusicPlugins + builtinCatalogSources(installedMusicPlugins)
+    val enabledSourcesKey = catalogSources.joinToString(",") { "${it.id}:${it.version}" }
 
     suspend fun reloadCharts(force: Boolean) {
-        if (installedMusicPlugins.isEmpty()) {
+        if (catalogSources.isEmpty()) {
             charts = emptyList()
             dailyTracks = emptyList()
             dailyIsPersonalized = false
@@ -186,7 +204,7 @@ fun MusicHomePage(
             return
         }
         loadingCharts = true
-        val allowSet = installedMusicPlugins.mapTo(HashSet()) { it.id }
+        val allowSet = catalogSources.mapTo(HashSet()) { it.id }
         val res = MusicProviderHub.fetchCharts(listOf(MusicSourceKind.PLUGIN), emptyMap(), force)
         charts = res.filter { it.pluginId in allowSet }
         val dailyRes = MusicProviderHub.fetchDailyRecommendations(listOf(MusicSourceKind.PLUGIN), emptyMap(), force)
@@ -301,7 +319,7 @@ fun MusicHomePage(
     }
 
     LaunchedEffect(Unit) {
-        val ids = installedMusicPlugins.map { it.id }
+        val ids = catalogSources.map { it.id }
         if (chartPluginId != null && chartPluginId !in ids) {
             chartPluginId = ids.singleOrNull()
         } else if (chartPluginId == null && ids.size == 1) {
@@ -314,7 +332,7 @@ fun MusicHomePage(
     }
 
     LaunchedEffect(enabledSourcesKey) {
-        val ids = installedMusicPlugins.map { it.id }
+        val ids = catalogSources.map { it.id }
         if (chartPluginId != null && chartPluginId !in ids) {
             chartPluginId = ids.singleOrNull()
         } else if (chartPluginId == null && ids.size == 1) {
@@ -335,11 +353,11 @@ fun MusicHomePage(
     }
 
     val visibleCharts = remember(charts, enabledSourcesKey) {
-        val allow = installedMusicPlugins.mapTo(HashSet()) { it.id }
+        val allow = catalogSources.mapTo(HashSet()) { it.id }
         charts.filter { it.pluginId in allow }
     }
     val visibleRecPlaylists = remember(recommendedPlaylists, enabledSourcesKey) {
-        val allow = installedMusicPlugins.mapTo(HashSet()) { it.id }
+        val allow = catalogSources.mapTo(HashSet()) { it.id }
         recommendedPlaylists.filter { it.pluginId in allow }
     }
     val allChartTracks = remember(visibleCharts) { visibleCharts.flatMap { it.tracks }.distinctBy { it.id } }
@@ -529,7 +547,7 @@ fun MusicHomePage(
                 searchResults = searchResults,
                 searchPlaylists = searchPlaylists,
                 searchPlaceholder = searchPlaceholder,
-                enabledPlugins = installedMusicPlugins.map { it.id to it.name },
+                enabledPlugins = catalogSources.map { it.id to it.name },
                 activeLxNames = lxStore.sources.filter { it.enabled }.map { it.name },
                 selectedPluginId = chartPluginId,
                 onSelectPluginId = { chartPluginId = it },

@@ -755,3 +755,39 @@ fn music_local_playlists_export_in_ios_shape_and_sync_tombstones() {
         json!(1_700_000_050_000i64)
     );
 }
+
+/// 内置直连榜单/推荐歌单曲目（plugin_id = builtin:<源>，platform 是中文展示名）导出的便携源与跨端键
+/// 仍按内置源算：否则安卓端那张「酷狗 TOP500」会被当成未知插件曲目。
+#[test]
+fn builtin_direct_track_exports_as_builtin_source() {
+    let t = MusicTrack {
+        id: "kugou:ABCDEF".into(),
+        plugin_id: "builtin:kugou".into(),
+        platform: "酷狗音乐".into(),
+        title: "夜曲".into(),
+        artist: "周杰伦".into(),
+        duration_ms: 226_000,
+        entitlement: "full".into(),
+        ..Default::default()
+    };
+    let p = super::music::track_to_portable(&t);
+    assert_eq!(p["source"], "kugou");
+    assert_eq!(p["id"], "kugou:ABCDEF");
+    assert_eq!(p["sourceTrackId"], "ABCDEF");
+    assert_eq!(super::music::canonical_track_key(&t), "kugou:ABCDEF");
+
+    // 插件曲目即使展示名里带「QQ音乐」也仍按插件源走（不能被误判成内置源）
+    let plugin = MusicTrack {
+        id: "0039MnYb0qxYhV".into(),
+        plugin_id: "mf_demo".into(),
+        platform: "QQ音乐".into(),
+        title: "晴天".into(),
+        artist: "周杰伦".into(),
+        duration_ms: 269_000,
+        entitlement: "full".into(),
+        ..Default::default()
+    };
+    let pp = super::music::track_to_portable(&plugin);
+    assert_eq!(pp["source"], "plugin");
+    assert_eq!(pp["sourceTrackId"], "0039MnYb0qxYhV");
+}

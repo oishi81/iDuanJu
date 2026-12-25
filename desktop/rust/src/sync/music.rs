@@ -47,7 +47,7 @@ pub const PORTABLE_REQUIRED_TEXT: [&str; 7] = [
 
 /// 跨端统一的曲目 id：内置/NAS 曲目统一使用 `<source>:<rawId>`，手机端自带前缀保留，桌面原生插件曲目补上插件 id。
 pub fn portable_track_id(t: &MusicTrack) -> String {
-    let src = portable_source(&t.platform);
+    let src = track_source(t);
     if BUILTIN_SOURCE_KINDS.contains(&src.as_str()) {
         let sid = strip_builtin_prefix(&t.id, &src, &t.plugin_id);
         return format!("{src}{ID_SEPARATOR}{sid}");
@@ -75,7 +75,7 @@ fn strip_builtin_prefix<'a>(id: &'a str, src: &str, plugin_id: &str) -> &'a str 
 /// 跨端去重键：消除 PC 与手机端在 NAS（`nas_<uuid>:` vs `navidrome:`）、MusicFree（`<id>:` vs `mf:<id>:`）
 /// 与 idj1 音乐插件（`<pid>:` vs `plugin:<pid>:`）上的前缀差异。
 pub fn canonical_track_key(t: &MusicTrack) -> String {
-    let src = portable_source(&t.platform);
+    let src = track_source(t);
     let raw_pid = t.plugin_id.trim();
     let raw_id = t.id.trim();
     if BUILTIN_SOURCE_KINDS.contains(&src.as_str()) {
@@ -100,6 +100,17 @@ fn strip_plugin_markers(s: &str) -> &str {
         .unwrap_or(s)
 }
 
+/// 曲目所属源：内置直连曲目（`plugin_id = builtin:kugou|qq|netease|qishui`）按 plugin_id 认，
+/// 其余仍按 `platform` 判断（插件展示名如「QQ音乐」不能被当成内置源，否则会改写插件曲目的跨端 id）。
+fn track_source(t: &MusicTrack) -> String {
+    if let Some(rest) = t.plugin_id.trim().strip_prefix("builtin:") {
+        if PORTABLE_SOURCE_KINDS.contains(&rest) {
+            return rest.to_string();
+        }
+    }
+    portable_source(&t.platform)
+}
+
 fn portable_source(platform: &str) -> String {
     let lower = platform.trim().to_ascii_lowercase();
     if PORTABLE_SOURCE_KINDS.contains(&lower.as_str()) {
@@ -115,7 +126,7 @@ fn portable_source(platform: &str) -> String {
 
 /// 桌面曲目 → 便携格式，包含 iOS 必填的 `id`、`source`、`sourceTrackId`、`title`、`artist`、`album`、`coverURL`、`durationSec`。
 pub fn track_to_portable(t: &MusicTrack) -> Value {
-    let src = portable_source(&t.platform);
+    let src = track_source(t);
     let pid = portable_track_id(t);
     let source_track_id = if BUILTIN_SOURCE_KINDS.contains(&src.as_str()) {
         strip_builtin_prefix(&t.id, &src, &t.plugin_id).to_string()

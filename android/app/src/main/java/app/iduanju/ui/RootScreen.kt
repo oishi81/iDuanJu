@@ -120,6 +120,8 @@ fun RootScreen(initialRoute: String? = null) {
         val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_START) {
                 app.iduanju.music.AppAudioArbiter.appInForeground = true
+                // 兜底：播放器还没有会话、但本机/同步里存着播放会话时补装一次（迷你控制栏随之出现，不自动出声）。
+                runCatching { app.iduanju.IdjApp.instance.musicPlayer.ensureSessionRestored() }
             } else if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
                 app.iduanju.music.AppAudioArbiter.appInForeground = false
                 rootScope.launch {

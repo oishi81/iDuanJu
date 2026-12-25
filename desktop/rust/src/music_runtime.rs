@@ -212,6 +212,19 @@ pub async fn invoke_musicfree(
                       r = await m.getLyric(a.track || {{}});
                     }} else if ({act} === 'topLists' && typeof m.getTopLists === 'function') {{
                       r = await m.getTopLists();
+                    }} else if ({act} === 'chartBoards' && typeof m.getTopLists === 'function') {{
+                      const g = await m.getTopLists();
+                      const flat = [];
+                      for (const grp of (Array.isArray(g) ? g : [])) {{
+                        if (grp && Array.isArray(grp.data)) {{ for (const it of grp.data) flat.push(it); }}
+                        else if (grp && (grp.id || grp.title)) flat.push(grp);
+                      }}
+                      r = {{ items: flat }};
+                    }} else if ({act} === 'chartDetail' && typeof m.getTopListDetail === 'function') {{
+                      const det = await m.getTopListDetail(a.board || {{}}, a.page || 1);
+                      const tracks = Array.isArray(det && det.musicList) ? det.musicList
+                        : (Array.isArray(det && det.data) ? det.data : (Array.isArray(det) ? det : []));
+                      r = {{ board: (det && det.topListItem) || a.board || {{}}, tracks }};
                     }} else {{
                       throw new Error('插件不支持操作: ' + {act});
                     }}

@@ -215,8 +215,174 @@ impl CoreEngine {
             }
             charts
         });
-        let all: Vec<MusicChart> = join_all(futs).await.into_iter().flatten().collect();
+        let mut all: Vec<MusicChart> = join_all(futs).await.into_iter().flatten().collect();
+        // MusicFree 插件的榜单（以前桌面端只读 idj1 插件，安卓端早就带了 MusicFree）
+        let mf_targets = self.enabled_musicfree_plugins(filter_pid);
+        all.extend(self.musicfree_charts(mf_targets).await);
+        // 内置直连榜单（网易云 / QQ / 酷狗）：插件没覆盖到的平台补上，同平台同名榜单不重复
+        let builtin = builtin_charts().await;
+        let mut seen: HashSet<String> = HashSet::new();
+        for c in &all {
+            seen.insert(format!(
+                "{}|{}",
+                chart_tag(&c.plugin_name, &c.name),
+                normalize_chart_name(&c.name)
+            ));
+        }
+        for c in builtin {
+            if !seen.insert(format!(
+                "{}|{}",
+                chart_tag(&c.plugin_name, &c.name),
+                normalize_chart_name(&c.name)
+            )) {
+                continue;
+            }
+            all.push(c);
+        }
         Ok(json!({ "charts": all }))
+    }
+
+    fn enabled_musicfree_plugins(&self, filter_pid: Option<&str>) -> Vec<MusicPluginConfig> {
+        let s = self.store.read();
+        s.state
+            .music_plugins
+            .iter()
+            .filter(|m| {
+                m.enabled
+                    && m.protocol == "musicfree"
+                    && (filter_pid.is_none() || filter_pid == Some(m.id.as_str()))
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn mf_track_from(&self, t: &Value, src: &MusicPluginConfig) -> Option<MusicTrack> {
+        let id = str_field(t.get("id"));
+        let title = str_field(t.get("title").or_else(|| t.get("name")));
+        if id.is_empty() || title.is_empty() {
+            return None;
+        }
+        let dur_raw = t.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let duration_ms = if dur_raw > 10_000.0 {
+            dur_raw as i64
+        } else {
+            (dur_raw * 1000.0) as i64
+        };
+        let raw_c = str_field(
+            t.get("artwork")
+                .or_else(|| t.get("cover"))
+                .or_else(|| t.get("picUrl"))
+                .or_else(|| t.get("pic"))
+                .or_else(|| t.get("img")),
+        );
+        let cover = if raw_c.starts_with("http://") || raw_c.starts_with("https://") {
+            let mut hdrs = HashMap::new();
+            hdrs.insert(
+                "User-Agent".into(),
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36".into(),
+            );
+            self.proxy.register_image(ProxyTicket {
+                url: raw_c,
+                headers: hdrs,
+                ..Default::default()
+            })
+        } else {
+            raw_c
+        };
+        Some(MusicTrack {
+            id,
+            plugin_id: src.id.clone(),
+            platform: src.name.clone(),
+            title,
+            artist: {
+                let a = str_field(t.get("artist").or_else(|| t.get("singer")));
+                if a.is_empty() { "未知歌手".into() } else { a }
+            },
+            album: str_field(t.get("album").or_else(|| t.get("albumName"))),
+            cover,
+            duration_ms,
+            quality_label: "标准".into(),
+            entitlement: "full".into(),
+            raw: Some(t.clone()),
+            ..Default::default()
+        })
+    }
+
+    fn mf_tracks(&self, raw: Option<&Value>, src: &MusicPluginConfig, limit: usize) -> Vec<MusicTrack> {
+        let Some(arr) = raw.and_then(|v| v.as_array()) else {
+            return Vec::new();
+        };
+        arr.iter()
+            .take(limit)
+            .filter_map(|t| self.mf_track_from(t, src))
+            .collect()
+    }
+
+    /// MusicFree 插件榜单：getTopLists → 取前几块 → getTopListDetail 取曲目。
+    async fn musicfree_charts(&self, targets: Vec<MusicPluginConfig>) -> Vec<MusicChart> {
+        let futs = targets.into_iter().map(|src| async move {
+            let mut out = Vec::new();
+            if !src.capabilities.iter().any(|c| c == "topLists") {
+                return out;
+            }
+            let Ok(boards) = invoke_musicfree(src.clone(), "chartBoards".into(), json!({})).await else {
+                return out;
+            };
+            let items = boards
+                .get("items")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            for board in items.iter().take(4) {
+                let Ok(det) = invoke_musicfree(
+                    src.clone(),
+                    "chartDetail".into(),
+                    json!({ "board": board }),
+                )
+                .await
+                else {
+                    continue;
+                };
+                let tracks = self.mf_tracks(det.get("tracks"), &src, 30);
+                if tracks.is_empty() {
+                    continue;
+                }
+                let b = det.get("board").unwrap_or(board);
+                let name = str_field(b.get("title").or_else(|| b.get("name")));
+                if name.is_empty() {
+                    continue;
+                }
+                let raw_id = {
+                    let v = str_field(b.get("id"));
+                    if v.is_empty() { name.clone() } else { v }
+                };
+                let mut covers: Vec<String> = Vec::new();
+                let main_cover = str_field(b.get("coverImg").or_else(|| b.get("artwork")));
+                if !main_cover.is_empty() {
+                    covers.push(main_cover);
+                }
+                for t in tracks.iter().take(3) {
+                    if !t.cover.is_empty() && !covers.contains(&t.cover) {
+                        covers.push(t.cover.clone());
+                    }
+                }
+                out.push(MusicChart {
+                    id: format!("mf:{}:{}", src.id, raw_id),
+                    plugin_id: src.id.clone(),
+                    plugin_name: src.name.clone(),
+                    name,
+                    subtitle: {
+                        let d = str_field(b.get("description"));
+                        if d.is_empty() { src.name.clone() } else { d }
+                    },
+                    updated_label: format!("{} · 实时榜单", src.name),
+                    covers,
+                    tracks,
+                });
+            }
+            out
+        });
+        join_all(futs).await.into_iter().flatten().collect()
     }
 
     fn parse_idj1_playlists(&self, raw: &Value, pl: &InstalledPlugin, limit: usize) -> Vec<MusicPlaylist> {
@@ -296,6 +462,29 @@ impl CoreEngine {
             playlists.extend(l);
             personalized |= p;
         }
+        // 内置推荐歌单（网易云公开推荐 / QQ 精选）：插件没给到的补上，按「平台 + 歌单 id」去重。
+        let wants_builtin = match filter_pid {
+            None => true,
+            Some(pid) => pid.starts_with("builtin:"),
+        };
+        if wants_builtin {
+            let builtin = builtin_playlists().await;
+            let mut seen: HashSet<String> = HashSet::new();
+            for pl in &playlists {
+                seen.insert(format!(
+                    "{}|{}",
+                    chart_tag(&pl.plugin_name, &pl.name),
+                    pl.id
+                ));
+            }
+            for pl in builtin {
+                let tag = chart_tag(&pl.plugin_name, &pl.name);
+                if !seen.insert(format!("{}|{}", tag, pl.id)) {
+                    continue;
+                }
+                playlists.push(pl);
+            }
+        }
         Ok(json!({ "playlists": playlists, "personalized": personalized }))
     }
 
@@ -349,6 +538,11 @@ impl CoreEngine {
     }
 
     pub(super) async fn music_playlist_detail(&self, pid: &str, id: &str) -> Result<Value, (String, String)> {
+        // 内置推荐歌单（rec:netease:… / rec:qq:…）：直连平台接口取曲目
+        if pid.starts_with("builtin:") {
+            let tracks = builtin_playlist_tracks(id).await;
+            return Ok(json!({ "tracks": tracks }));
+        }
         let (plugin, script, dir) = self.load_plugin_bundle(pid)?;
         let raw = invoke_idj1(
             plugin.clone(),
@@ -1198,9 +1392,11 @@ impl CoreEngine {
                 _ => "128k",
             };
             let lx_hash = if extra_hash.is_empty() { song_id.as_str() } else { extra_hash.as_str() };
+            // 内置直连曲目 id 形如 netease:123 / qq:xxxx / kugou:HASH，洛雪脚本只认裸 id
+            let lx_song_id = strip_source_prefix(&song_id);
             let song_info = json!({
-                "id": song_id,
-                "songmid": song_id,
+                "id": lx_song_id,
+                "songmid": lx_song_id,
                 "hash": lx_hash,
                 "strMediaMid": lx_hash,
                 "name": title,
@@ -1498,9 +1694,11 @@ impl CoreEngine {
                 _ => "128k",
             };
             let lx_hash = if extra_hash.is_empty() { song_id.as_str() } else { extra_hash.as_str() };
+            // 内置直连曲目 id 形如 netease:123 / qq:xxxx / kugou:HASH，洛雪脚本只认裸 id
+            let lx_song_id = strip_source_prefix(&song_id);
             let song_info = json!({
-                "id": song_id,
-                "songmid": song_id,
+                "id": lx_song_id,
+                "songmid": lx_song_id,
                 "hash": lx_hash,
                 "strMediaMid": lx_hash,
                 "name": title,
@@ -2214,4 +2412,555 @@ fn title_matches(target: &str, candidate: &str) -> bool {
     let c = norm_music_title(candidate);
     !t.is_empty() && !c.is_empty() && (c.contains(&t) || t.contains(&c))
 }
+
+// ==================== 内置直连榜单 / 推荐歌单（网易云 / QQ / 酷狗） ====================
+//
+// 桌面端音乐板块原来是「只认插件」：插件没给到的平台（尤其是酷狗）在「探索」里没有榜单，
+// 推荐歌单也一条都没有。这里直接请求平台公开接口（与安卓 `MusicProviderHub.fetch*Charts` 同源同参数），
+// 按「平台 + 榜单名」去重后补进插件结果：插件已有的同名榜单优先，插件没覆盖的平台整块补上。
+
+const BUILTIN_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+/// 平台标签：从插件名 / 榜单名里认出平台（与安卓 `musicPlatformTagOf` 对齐）。
+fn chart_tag(plugin_name: &str, chart_name: &str) -> &'static str {
+    let s = format!("{} {}", plugin_name, chart_name).to_lowercase();
+    if s.trim().is_empty() {
+        return "-";
+    }
+    if s.contains("酷狗") || s.contains("kugou") || s.contains("kugoo") {
+        return "kugou";
+    }
+    if s.contains("网易") || s.contains("netease") || s.contains("163") {
+        return "netease";
+    }
+    if s.contains("qq") || s.contains("腾讯") {
+        return "qq";
+    }
+    if s.contains("汽水") || s.contains("qishui") {
+        return "qishui";
+    }
+    "-"
+}
+
+/// 榜单名归一化：去空格、平台前缀与「榜」字，用来判断两端是不是同一个榜。
+fn normalize_chart_name(raw: &str) -> String {
+    let mut s = raw.to_lowercase().replace(' ', "").replace('　', "");
+    for t in [
+        "qq音乐", "网易云音乐", "网易云", "网易", "酷狗音乐", "酷狗", "netease", "kugou", "qq", "音乐", "榜",
+    ] {
+        s = s.replace(t, "");
+    }
+    s
+}
+
+fn builtin_client() -> Option<reqwest::Client> {
+    crate::net_proxy::apply_proxy_policy(
+        reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(8))
+            .timeout(std::time::Duration::from_secs(15)),
+    )
+    .build()
+    .ok()
+}
+
+fn https_url(raw: &str) -> String {
+    let s = raw.trim();
+    if let Some(rest) = s.strip_prefix("http://") {
+        format!("https://{rest}")
+    } else {
+        s.to_string()
+    }
+}
+
+/// 平台返回的歌名里偶尔带 HTML 实体（QQ 最常见），做最小解码。
+/// 去掉便携格式的源前缀：netease:123 → 123（洛雪脚本只认裸 id）。
+fn strip_source_prefix(id: &str) -> &str {
+    for p in ["netease:", "qq:", "kugou:", "qishui:"] {
+        if let Some(rest) = id.strip_prefix(p) {
+            return rest;
+        }
+    }
+    id
+}
+
+fn decode_html_basic(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+}
+
+fn joined_names(val: Option<&Value>, key: &str) -> String {
+    val.and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|a| a.get(key).and_then(|n| n.as_str()))
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" / ")
+        })
+        .unwrap_or_default()
+}
+
+fn parse_netease_builtin_track(t: &Value) -> Option<MusicTrack> {
+    let tid = t.get("id").and_then(|v| v.as_i64())?;
+    let title = str_field(t.get("name"));
+    if title.is_empty() {
+        return None;
+    }
+    let artist = {
+        let a = joined_names(t.get("ar"), "name");
+        if a.is_empty() { "未知歌手".to_string() } else { a }
+    };
+    let al = t.get("al");
+    let album = al.and_then(|a| a.get("name")).and_then(|n| n.as_str()).unwrap_or("").to_string();
+    let cover = https_url(al.and_then(|a| a.get("picUrl")).and_then(|n| n.as_str()).unwrap_or(""));
+    let duration_ms = t.get("dt").and_then(|v| v.as_f64()).unwrap_or(0.0) as i64;
+    let fee = t.get("fee").and_then(|v| v.as_i64()).unwrap_or(0);
+    let entitlement = if fee == 0 || fee == 8 { "full" } else { "preview" };
+    let quality_label = if t.get("sq").map(|v| !v.is_null()).unwrap_or(false) {
+        "FLAC"
+    } else if t.get("h").map(|v| !v.is_null()).unwrap_or(false) {
+        "HQ 320k"
+    } else {
+        "128k"
+    };
+    Some(MusicTrack {
+        id: format!("netease:{tid}"),
+        plugin_id: "builtin:netease".into(),
+        platform: "网易云音乐".into(),
+        title,
+        artist,
+        album,
+        cover,
+        duration_ms,
+        quality_label: quality_label.into(),
+        entitlement: entitlement.into(),
+        artist_id: t.pointer("/ar/0/id").and_then(|v| v.as_i64()).map(|v| v.to_string()),
+        album_id: al.and_then(|a| a.get("id")).and_then(|v| v.as_i64()).map(|v| v.to_string()),
+        lx_platform: Some("wy".into()),
+        raw: Some(t.clone()),
+        ..Default::default()
+    })
+}
+
+fn parse_qq_builtin_track(s: &Value) -> Option<MusicTrack> {
+    let mid = str_field(s.get("mid"));
+    if mid.is_empty() {
+        return None;
+    }
+    let title_raw = {
+        let t = str_field(s.get("title"));
+        if t.is_empty() { str_field(s.get("name")) } else { t }
+    };
+    if title_raw.is_empty() {
+        return None;
+    }
+    let title = decode_html_basic(&title_raw);
+    let artist = {
+        let a = joined_names(s.get("singer"), "name");
+        if a.is_empty() { "未知歌手".to_string() } else { a }
+    };
+    let alb = s.get("album");
+    let album = alb.and_then(|a| a.get("name")).and_then(|n| n.as_str()).unwrap_or("").to_string();
+    let album_mid = alb.and_then(|a| a.get("mid")).and_then(|n| n.as_str()).unwrap_or("").to_string();
+    let cover = if album_mid.is_empty() {
+        String::new()
+    } else {
+        format!("https://y.gtimg.cn/music/photo_new/T002R500x500M000{album_mid}.jpg")
+    };
+    let duration_ms = (s.get("interval").and_then(|v| v.as_f64()).unwrap_or(0.0) * 1000.0) as i64;
+    let has_flac = s.pointer("/file/size_flac").and_then(|v| v.as_i64()).unwrap_or(0) > 0;
+    Some(MusicTrack {
+        id: format!("qq:{mid}"),
+        plugin_id: "builtin:qq".into(),
+        platform: "QQ 音乐".into(),
+        title,
+        artist,
+        album,
+        cover,
+        duration_ms,
+        quality_label: if has_flac { "FLAC" } else { "HQ" }.into(),
+        entitlement: "full".into(),
+        artist_id: s.pointer("/singer/0/mid").and_then(|v| v.as_str()).map(|v| v.to_string()),
+        album_id: if album_mid.is_empty() { None } else { Some(album_mid) },
+        lx_platform: Some("tx".into()),
+        raw: Some(s.clone()),
+        ..Default::default()
+    })
+}
+
+fn parse_kugou_builtin_track(item: &Value) -> Option<MusicTrack> {
+    let hash = str_field(item.get("hash"));
+    if hash.is_empty() {
+        return None;
+    }
+    let raw_name = str_field(item.get("filename"));
+    if raw_name.is_empty() {
+        return None;
+    }
+    let (artist, title) = match raw_name.split_once(" - ") {
+        Some((a, t)) => (a.trim().to_string(), t.trim().to_string()),
+        None => ("未知歌手".to_string(), raw_name.trim().to_string()),
+    };
+    let cover_raw = item
+        .get("trans_param")
+        .and_then(|p| p.get("union_cover"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .replace("{size}", "400");
+    let duration_ms = (item.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0) * 1000.0) as i64;
+    let has_sq = !str_field(item.get("sqhash")).is_empty();
+    Some(MusicTrack {
+        id: format!("kugou:{hash}"),
+        plugin_id: "builtin:kugou".into(),
+        platform: "酷狗音乐".into(),
+        title,
+        artist,
+        album: str_field(item.get("remark")),
+        cover: https_url(&cover_raw),
+        duration_ms,
+        quality_label: if has_sq { "SQ" } else { "HQ" }.into(),
+        entitlement: "full".into(),
+        extra_hash: Some(hash.clone()),
+        lx_platform: Some("kg".into()),
+        raw: Some(item.clone()),
+        ..Default::default()
+    })
+}
+
+async fn builtin_netease_charts(c: &reqwest::Client) -> Vec<MusicChart> {
+    const SPECS: [(&str, &str, &str); 4] = [
+        ("3778678", "热歌榜", "每日更新 · 网易云最热单曲"),
+        ("19723756", "飙升榜", "实时热度飙升 TOP30"),
+        ("3779629", "新歌榜", "最新发行华语 / 欧美单曲"),
+        ("2884035", "原创榜", "独立音乐人精选原创"),
+    ];
+    let futs = SPECS.iter().map(|(id, name, sub)| {
+        let c = c.clone();
+        let (id, name, sub) = (*id, *name, *sub);
+        async move {
+            let url = format!("https://music.163.com/api/v6/playlist/detail?id={id}&n=30&s=0");
+            let text = c
+                .get(&url)
+                .header("Referer", "https://music.163.com/")
+                .header("User-Agent", BUILTIN_UA)
+                .send()
+                .await
+                .ok()?
+                .text()
+                .await
+                .ok()?;
+            let v: Value = serde_json::from_str(&text).ok()?;
+            let arr = v.pointer("/playlist/tracks")?.as_array()?;
+            let tracks: Vec<MusicTrack> = arr
+                .iter()
+                .take(30)
+                .filter_map(parse_netease_builtin_track)
+                .collect();
+            if tracks.is_empty() {
+                return None;
+            }
+            Some(MusicChart {
+                id: format!("builtin:netease:{id}"),
+                plugin_id: "builtin:netease".into(),
+                plugin_name: "网易云音乐".into(),
+                name: name.into(),
+                subtitle: sub.into(),
+                updated_label: "网易云 · 今日更新".into(),
+                covers: tracks
+                    .iter()
+                    .filter(|t| !t.cover.is_empty())
+                    .map(|t| t.cover.clone())
+                    .take(4)
+                    .collect(),
+                tracks,
+            })
+        }
+    });
+    join_all(futs).await.into_iter().flatten().collect()
+}
+
+async fn builtin_qq_charts(c: &reqwest::Client) -> Vec<MusicChart> {
+    const SPECS: [(i64, &str, &str); 4] = [
+        (26, "QQ 热歌榜", "全站热门单曲风向标"),
+        (62, "QQ 飙升榜", "24 小时热度增速最快"),
+        (4, "QQ 流行指数榜", "全网社交流行热曲"),
+        (27, "QQ 新歌榜", "华语与国际新歌速递"),
+    ];
+    let futs = SPECS.iter().map(|(top_id, name, sub)| {
+        let c = c.clone();
+        let (top_id, name, sub) = (*top_id, *name, *sub);
+        async move {
+            let payload = json!({
+                "detail": {
+                    "module": "musicToplist.ToplistInfoServer",
+                    "method": "GetDetail",
+                    "param": { "topId": top_id, "offset": 0, "num": 30 }
+                }
+            });
+            let text = c
+                .post("https://u.y.qq.com/cgi-bin/musicu.fcg")
+                .header("Referer", "https://y.qq.com/")
+                .header("Origin", "https://y.qq.com")
+                .header("User-Agent", BUILTIN_UA)
+                .json(&payload)
+                .send()
+                .await
+                .ok()?
+                .text()
+                .await
+                .ok()?;
+            let v: Value = serde_json::from_str(&text).ok()?;
+            let arr = v.pointer("/detail/data/songInfoList")?.as_array()?;
+            let tracks: Vec<MusicTrack> = arr
+                .iter()
+                .take(30)
+                .filter_map(parse_qq_builtin_track)
+                .collect();
+            if tracks.is_empty() {
+                return None;
+            }
+            Some(MusicChart {
+                id: format!("builtin:qq:{top_id}"),
+                plugin_id: "builtin:qq".into(),
+                plugin_name: "QQ 音乐".into(),
+                name: name.into(),
+                subtitle: sub.into(),
+                updated_label: "QQ 音乐 · 每日更新".into(),
+                covers: tracks
+                    .iter()
+                    .filter(|t| !t.cover.is_empty())
+                    .map(|t| t.cover.clone())
+                    .take(4)
+                    .collect(),
+                tracks,
+            })
+        }
+    });
+    join_all(futs).await.into_iter().flatten().collect()
+}
+
+async fn builtin_kugou_charts(c: &reqwest::Client) -> Vec<MusicChart> {
+    // NOTE: mobilecdnbj.kugou.com 的 https 证书域名不匹配，只能走 http（与安卓端一致）。
+    const SPECS: [(i64, &str, &str); 8] = [
+        (8888, "酷狗 TOP500", "国民传唱金曲总榜"),
+        (6666, "酷狗飙升榜", "每日飙升黑马单曲"),
+        (74534, "酷狗新歌榜", "最新发行单曲速递"),
+        (85432, "酷狗百万收藏榜", "百万收藏人气金曲"),
+        (31308, "酷狗内地榜", "华语内地热度排行"),
+        (33165, "酷狗粤语金曲榜", "粤语经典与热播"),
+        (82831, "酷狗网络热歌榜", "全网刷屏热曲"),
+        (24971, "酷狗 DJ 热歌榜", "夜店与短视频热单"),
+    ];
+    let futs = SPECS.iter().map(|(rank_id, name, sub)| {
+        let c = c.clone();
+        let (rank_id, name, sub) = (*rank_id, *name, *sub);
+        async move {
+            let url = format!(
+                "http://mobilecdnbj.kugou.com/api/v3/rank/song?rankid={rank_id}&page=1&pagesize=30&plat=0&version=9108"
+            );
+            let text = c
+                .get(&url)
+                .header("User-Agent", BUILTIN_UA)
+                .send()
+                .await
+                .ok()?
+                .text()
+                .await
+                .ok()?;
+            let v: Value = serde_json::from_str(&text).ok()?;
+            let arr = v.pointer("/data/info")?.as_array()?;
+            let tracks: Vec<MusicTrack> = arr
+                .iter()
+                .take(30)
+                .filter_map(parse_kugou_builtin_track)
+                .collect();
+            if tracks.is_empty() {
+                return None;
+            }
+            Some(MusicChart {
+                id: format!("builtin:kugou:{rank_id}"),
+                plugin_id: "builtin:kugou".into(),
+                plugin_name: "酷狗音乐".into(),
+                name: name.into(),
+                subtitle: sub.into(),
+                updated_label: "酷狗 · 实时更新".into(),
+                covers: tracks
+                    .iter()
+                    .filter(|t| !t.cover.is_empty())
+                    .map(|t| t.cover.clone())
+                    .take(4)
+                    .collect(),
+                tracks,
+            })
+        }
+    });
+    join_all(futs).await.into_iter().flatten().collect()
+}
+
+/// 三个平台的内置榜单一起拉（任一平台失败不影响其它）。
+async fn builtin_charts() -> Vec<MusicChart> {
+    let Some(c) = builtin_client() else {
+        return Vec::new();
+    };
+    let (ne, qq, kg) = futures_util::join!(
+        builtin_netease_charts(&c),
+        builtin_qq_charts(&c),
+        builtin_kugou_charts(&c)
+    );
+    let mut out = Vec::with_capacity(ne.len() + qq.len() + kg.len());
+    out.extend(ne);
+    out.extend(qq);
+    out.extend(kg);
+    out
+}
+
+/// 内置推荐歌单（网易云公开推荐 + QQ 精选歌单）：桌面端之前一条都没有。
+async fn builtin_playlists() -> Vec<MusicPlaylist> {
+    let Some(c) = builtin_client() else {
+        return Vec::new();
+    };
+    let mut out: Vec<MusicPlaylist> = Vec::new();
+    // 网易云：/api/personalized/playlist（免登录公开推荐）
+    if let Ok(resp) = c
+        .get("https://music.163.com/api/personalized/playlist?limit=10")
+        .header("Referer", "https://music.163.com/")
+        .header("User-Agent", BUILTIN_UA)
+        .send()
+        .await
+    {
+        if let Ok(text) = resp.text().await {
+            if let Ok(v) = serde_json::from_str::<Value>(&text) {
+                if let Some(arr) = v.get("result").and_then(|x| x.as_array()) {
+                    for it in arr.iter().take(10) {
+                        let rid = it.get("id").and_then(|x| x.as_i64()).unwrap_or(0);
+                        let name = str_field(it.get("name"));
+                        if rid <= 0 || name.is_empty() {
+                            continue;
+                        }
+                        let cnt = it.get("trackCount").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
+                        out.push(MusicPlaylist {
+                            id: format!("rec:netease:{rid}"),
+                            plugin_id: "builtin:netease".into(),
+                            plugin_name: "网易云音乐".into(),
+                            name,
+                            subtitle: format!("网易云推荐歌单 · {} 首", cnt),
+                            cover: https_url(&str_field(it.get("picUrl"))),
+                            track_count: cnt,
+                            play_count_text: String::new(),
+                            is_subscribed: false,
+                            created_at_ms: 0,
+                            tracks: Vec::new(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    // QQ：fcg_get_diss_by_tag（免登录精选歌单）
+    let qq_url = "https://c.y.qq.com/splcloud/fcgi-bin/fcg_get_diss_by_tag.fcg?picmid=1&rnd=0.5&g_tk=5381&loginUin=0&hostUin=0&format=json&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0&categoryId=10000000&sortId=5&sin=0&ein=5";
+    if let Ok(resp) = c
+        .get(qq_url)
+        .header("Referer", "https://y.qq.com/")
+        .header("User-Agent", BUILTIN_UA)
+        .send()
+        .await
+    {
+        if let Ok(text) = resp.text().await {
+            if let Ok(v) = serde_json::from_str::<Value>(&text) {
+                if let Some(arr) = v.pointer("/data/list").and_then(|x| x.as_array()) {
+                    for it in arr.iter().take(6) {
+                        let rid = str_field(it.get("dissid"));
+                        let name = str_field(it.get("dissname"));
+                        if rid.is_empty() || name.is_empty() {
+                            continue;
+                        }
+                        out.push(MusicPlaylist {
+                            id: format!("rec:qq:{rid}"),
+                            plugin_id: "builtin:qq".into(),
+                            plugin_name: "QQ 音乐".into(),
+                            name,
+                            subtitle: "QQ 音乐精选歌单".into(),
+                            cover: https_url(&str_field(it.get("imgurl"))),
+                            track_count: 0,
+                            play_count_text: String::new(),
+                            is_subscribed: false,
+                            created_at_ms: 0,
+                            tracks: Vec::new(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 内置推荐歌单的曲目：`rec:netease:<id>` / `rec:qq:<dissid>`。
+async fn builtin_playlist_tracks(id: &str) -> Vec<MusicTrack> {
+    let Some(c) = builtin_client() else {
+        return Vec::new();
+    };
+    if let Some(rid) = id.strip_prefix("rec:netease:") {
+        let url = format!("https://music.163.com/api/v6/playlist/detail?id={rid}&n=100&s=0");
+        let Ok(resp) = c
+            .get(&url)
+            .header("Referer", "https://music.163.com/")
+            .header("User-Agent", BUILTIN_UA)
+            .send()
+            .await
+        else {
+            return Vec::new();
+        };
+        let Ok(text) = resp.text().await else {
+            return Vec::new();
+        };
+        let Ok(v) = serde_json::from_str::<Value>(&text) else {
+            return Vec::new();
+        };
+        let Some(arr) = v.pointer("/playlist/tracks").and_then(|x| x.as_array()) else {
+            return Vec::new();
+        };
+        return arr.iter().take(100).filter_map(parse_netease_builtin_track).collect();
+    }
+    if let Some(dissid) = id.strip_prefix("rec:qq:") {
+        let Ok(disstid) = dissid.parse::<i64>() else {
+            return Vec::new();
+        };
+        let payload = json!({
+            "comm": { "ct": 24, "cv": 0, "format": "json" },
+            "req": {
+                "module": "music.srfDissInfo.aiDissInfo",
+                "method": "uniform_get_Dissinfo",
+                "param": { "disstid": disstid, "song_begin": 0, "song_num": 100, "onlysonglist": 0 }
+            }
+        });
+        let Ok(resp) = c
+            .post("https://u.y.qq.com/cgi-bin/musicu.fcg")
+            .header("Referer", "https://y.qq.com/")
+            .header("User-Agent", BUILTIN_UA)
+            .json(&payload)
+            .send()
+            .await
+        else {
+            return Vec::new();
+        };
+        let Ok(text) = resp.text().await else {
+            return Vec::new();
+        };
+        let Ok(v) = serde_json::from_str::<Value>(&text) else {
+            return Vec::new();
+        };
+        let Some(arr) = v.pointer("/req/data/songlist").and_then(|x| x.as_array()) else {
+            return Vec::new();
+        };
+        return arr.iter().take(100).filter_map(parse_qq_builtin_track).collect();
+    }
+    Vec::new()
+}
+
 

@@ -410,6 +410,11 @@ class MusicPlayerController(
         lastSavedSessionSec = -100.0
     }
 
+    /** 幂等兜底：播放器空空如也、但落盘/同步里存着播放会话时补装一次（只装会话，不解析音源、不出声）。 */
+    internal fun ensureSessionRestored() {
+        if (currentTrack == null) restoreSession(store.playbackSession)
+    }
+
     /** 同步合并后拿到更新的会话：本机还没真正播起来（空会话或仍是恢复态）才采用，播放中不打扰。 */
     internal fun adoptSyncedSession(session: app.iduanju.data.MusicPlaybackSession?) {
         if (session == null) return

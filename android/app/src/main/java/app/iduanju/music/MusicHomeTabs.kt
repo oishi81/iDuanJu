@@ -930,7 +930,14 @@ internal fun ChartsTab(
     onOpenPlugins: () -> Unit,
 ) {
     val shownCharts = remember(charts, selectedPluginId) {
-        charts.filter { selectedPluginId == null || it.pluginId == selectedPluginId }
+        val filtered = charts.filter { selectedPluginId == null || it.pluginId == selectedPluginId }
+        if (selectedPluginId != null) filtered else {
+            // 「全部」视图里按「榜单名 + 榜首单曲」去重，避免插件与内置直连同名榜单并排出现（与桌面端一致）
+            val seen = HashSet<String>()
+            filtered.filter { c ->
+                seen.add("${c.name}::${c.tracks.firstOrNull()?.title.orEmpty()}")
+            }
+        }
     }
     val shownPlaylists = remember(recommendedPlaylists, selectedPluginId) {
         recommendedPlaylists.filter { selectedPluginId == null || it.pluginId == selectedPluginId }

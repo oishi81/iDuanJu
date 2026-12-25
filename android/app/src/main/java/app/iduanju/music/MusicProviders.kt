@@ -332,12 +332,38 @@ object MusicProviderHub {
             }
         }
         val capped = merged.take(20)
-        synchronized(remotePlaylistsById) {
-            capped.forEach { remotePlaylistsById[it.id] = it }
+        // 内置直连推荐歌单（网易云 / QQ）：插件没给的补上，同平台同 id 不重复。
+        val owners = plugins.map { it.id to it.name } + mfPlugins.map { it.pluginID to it.name }
+        val builtin = coroutineScope {
+            val neCookie = cookies[MusicSourceKind.NETEASE]?.takeIf { it.isNotBlank() }
+            val ne = async {
+                runCatching { if (neCookie != null) fetchNetEasePersonalizedPlaylists(neCookie) else fetchNetEasePublicRecommendPlaylists() }.getOrDefault(emptyList())
+            }
+            val qq = async { runCatching { fetchQQRecommendPlaylists() }.getOrDefault(emptyList()) }
+            ne.await() + qq.await()
         }
-        val out = RecommendPlaylistsResult(capped, results.any { it.second && it.first.isNotEmpty() })
-        if (capped.isNotEmpty()) recPlaylistsCache = RecPlCacheEntry(key, now, out)
-        out
+        val out = ArrayList<MusicPlaylist>(capped)
+        if (builtin.isNotEmpty()) {
+            val seen = HashSet<String>()
+            for (pl in out) {
+                val ownerName = owners.firstOrNull { it.first == pl.pluginId }?.second
+                val tag = musicPlatformTagOf(ownerName) ?: musicPlatformTagOf(pl.sourceId) ?: musicPlatformTagOf(pl.name) ?: pl.pluginId
+                seen += "$tag|${pl.remoteId ?: pl.id}"
+            }
+            for (pl in builtin) {
+                val tag = musicPlatformTagOf(pl.sourceId) ?: musicPlatformTagOf(pl.name) ?: "builtin"
+                if (!seen.add("$tag|${pl.remoteId ?: pl.id}")) continue
+                val owner = owners.firstOrNull { musicPlatformTagOf(it.second) == tag }?.first
+                out += pl.copy(pluginId = owner ?: "builtin:$tag")
+            }
+        }
+        val finalList = out.take(24)
+        synchronized(remotePlaylistsById) {
+            finalList.forEach { remotePlaylistsById[it.id] = it }
+        }
+        val result = RecommendPlaylistsResult(finalList, results.any { it.second && it.first.isNotEmpty() })
+        if (finalList.isNotEmpty()) recPlaylistsCache = RecPlCacheEntry(key, now, result)
+        result
     }
 
     suspend fun searchPlaylists(query: String, limit: Int = 24): List<MusicPlaylist> = withContext(Dispatchers.IO) {
@@ -552,13 +578,26 @@ object MusicProviderHub {
                 val mf = app.iduanju.IdjApp.instance.musicFreeStore.plugin(pluginId) ?: return@withContext emptyList()
                 return@withContext MusicFreeRuntime.fetchPlaylistTracks(mf, rid)
             }
-            return@withContext PluginMusic(pluginId).playlistDetail(rid)
+            if (!pluginId.startsWith("builtin:")) {
+                val fromPlugin = PluginMusic(pluginId).playlistDetail(rid)
+                if (fromPlugin.isNotEmpty()) return@withContext fromPlugin
+            }
         }
+        // 内置直连歌单（netease / qq / kugou）优先于插件兜底：内置推荐歌单的 remoteId 就是平台原生 id。
+        builtinPlaylistTracks(source, rid, cookie)?.let { if (it.isNotEmpty()) return@withContext it }
+        if (!pluginId.isNullOrBlank()) return@withContext emptyList()
         for (rec in app.iduanju.IdjApp.instance.plugins.musicPlugins("playlistDetail")) {
             val tracks = PluginMusic(rec.id).playlistDetail(rid)
             if (tracks.isNotEmpty()) return@withContext tracks
         }
         emptyList()
+    }
+
+    /** 内置推荐歌单的曲目：按来源直连平台接口，认不出返回 null。 */
+    internal fun builtinPlaylistTracks(source: MusicSourceKind?, rid: String, cookie: String?): List<MusicTrack>? = when (source) {
+        MusicSourceKind.NETEASE -> fetchNetEasePlaylistTracks(rid, cookie)
+        MusicSourceKind.QQ -> fetchQQPlaylistTracks(rid, cookie)
+        else -> null
     }
 
     internal fun fetchQishuiPlaylistTracks(pid: String, cookie: String?): List<MusicTrack> {
@@ -736,8 +775,61 @@ object MusicProviderHub {
         for (i in 0 until maxDepth) {
             for (b in buckets) if (i < b.size) merged += b[i]
         }
-        merged
+        // 内置直连榜单（网易云 / QQ / 酷狗）：插件没覆盖到的平台补上，同平台同名榜单不重复。
+        val owners = targets.map { it.id to it.name } + mfTargets.map { it.pluginID to it.name }
+        val builtin = coroutineScope {
+            suspend fun builtinOf(kind: MusicSourceKind, load: suspend () -> List<MusicChart>): List<MusicChart> {
+                synchronized(chartCache) {
+                    if (!force) chartCache[kind]?.takeIf { now - it.fetchedAtMs < 10 * 60_000L }?.let { return it.charts }
+                }
+                val fetched = runCatching { load() }.getOrDefault(emptyList())
+                if (fetched.isNotEmpty()) synchronized(chartCache) { chartCache[kind] = ChartCacheEntry(now, fetched) }
+                return fetched
+            }
+            val ne = async { builtinOf(MusicSourceKind.NETEASE) { fetchNetEaseCharts(cookies[MusicSourceKind.NETEASE]?.takeIf { c -> c.isNotBlank() }) } }
+            val qq = async { builtinOf(MusicSourceKind.QQ) { fetchQQCharts() } }
+            val kg = async { builtinOf(MusicSourceKind.KUGOU) { fetchKugouCharts() } }
+            ne.await() + qq.await() + kg.await()
+        }
+        if (builtin.isNotEmpty()) {
+            val seen = HashSet<String>()
+            for (c in merged) {
+                val ownerName = owners.firstOrNull { it.first == c.pluginId }?.second
+                seen += chartKey(musicPlatformTagOf(ownerName) ?: musicPlatformTagOf(c.name) ?: c.pluginId, c.name)
+            }
+            for (c in builtin) {
+                val tag = musicPlatformTagOf(c.sourceId) ?: musicPlatformTagOf(c.name) ?: c.name
+                if (!seen.add(chartKey(tag, c.name))) continue
+                val owner = owners.firstOrNull { musicPlatformTagOf(it.second) == tag }?.first
+                merged += c.copy(pluginId = owner ?: "builtin:$tag")
+            }
+        }
+        return merged
     }
+
+    /** 从插件名 / 榜单名 / 歌单名里认出平台（与 `MusicSourceKind` 对齐），认不出就给 null。 */
+    internal fun musicPlatformTagOf(text: String?): String? {
+        val s = text.orEmpty().lowercase(Locale.ROOT)
+        if (s.isBlank()) return null
+        return when {
+            s.contains("酷狗") || s.contains("kugou") || s.contains("kugoo") -> "kugou"
+            s.contains("网易") || s.contains("netease") || s.contains("163") -> "netease"
+            s.contains("qq") || s.contains("腾讯") -> "qq"
+            s.contains("汽水") || s.contains("qishui") -> "qishui"
+            else -> null
+        }
+    }
+
+    /** 榜单名归一化：去掉大小写、空格、平台前缀与「榜」字，用来判断两端的同名榜单。 */
+    internal fun normalizeChartName(raw: String): String {
+        var s = raw.lowercase(Locale.ROOT).replace(" ", "").replace("　", "")
+        for (t in listOf("qq音乐", "网易云音乐", "网易云", "网易", "酷狗音乐", "酷狗", "netease", "kugou", "qq", "音乐", "榜")) {
+            s = s.replace(t, "")
+        }
+        return s
+    }
+
+    internal fun chartKey(tag: String?, name: String): String = "${tag ?: "-"}|${normalizeChartName(name)}"
 
     internal suspend fun fetchNetEaseCharts(cookie: String?): List<MusicChart> = coroutineScope {
         val specs = listOf(
@@ -877,7 +969,12 @@ object MusicProviderHub {
         val specs = listOf(
             Triple(8888, "酷狗 TOP500", "国民传唱金曲总榜"),
             Triple(6666, "酷狗飙升榜", "每日飙升黑马单曲"),
-            Triple(31308, "内地榜", "华语内地热度排行"),
+            Triple(74534, "酷狗新歌榜", "最新发行单曲速递"),
+            Triple(85432, "酷狗百万收藏榜", "百万收藏人气金曲"),
+            Triple(31308, "酷狗内地榜", "华语内地热度排行"),
+            Triple(33165, "酷狗粤语金曲榜", "粤语经典与热播"),
+            Triple(82831, "酷狗网络热歌榜", "全网刷屏热曲"),
+            Triple(24971, "酷狗 DJ 热歌榜", "夜店与短视频热单"),
         )
         specs.map { (rankId, name, sub) ->
             async {
@@ -1194,8 +1291,9 @@ object MusicProviderHub {
             LXMusicRuntime.resolveAudio(track, preferredQuality, lxSources)?.let { return@withContext it }
         }
 
-        // Primary music plugin resolver (idj1 or MusicFree)
-        val primary: ResolvedAudio? = track.pluginId?.let { pid ->
+        // Primary music plugin resolver (idj1 or MusicFree)；内置直连榜单曲目（id 形如 netease:xxx、无插件归属）不走插件解析
+        val builtinDirectTrack = track.source != MusicSourceKind.PLUGIN && track.id.startsWith("${track.sourceId}:")
+        val primary: ResolvedAudio? = if (builtinDirectTrack) null else track.pluginId?.let { pid ->
             if (pid.startsWith("mf:")) {
                 app.iduanju.IdjApp.instance.musicFreeStore.plugin(pid)?.let { mf ->
                     runCatching { MusicFreeRuntime.resolveAudio(mf, track, preferredQuality) }.getOrNull()
@@ -1213,7 +1311,7 @@ object MusicProviderHub {
             LXMusicRuntime.resolveAudio(track, preferredQuality, lxSources)?.let { return@withContext it }
         }
 
-        val allowCrossFallback = autoFallback || (primary == null && track.pluginId.isNullOrBlank())
+        val allowCrossFallback = autoFallback || (primary == null && (track.pluginId.isNullOrBlank() || builtinDirectTrack))
         if (!allowCrossFallback) return@withContext primary
 
         // 1. Personal NAS match (always full lossless if user owns it)
