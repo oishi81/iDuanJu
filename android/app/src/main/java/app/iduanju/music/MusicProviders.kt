@@ -803,7 +803,7 @@ object MusicProviderHub {
                 merged += c.copy(pluginId = owner ?: "builtin:$tag")
             }
         }
-        return merged
+        merged
     }
 
     /** 从插件名 / 榜单名 / 歌单名里认出平台（与 `MusicSourceKind` 对齐），认不出就给 null。 */
