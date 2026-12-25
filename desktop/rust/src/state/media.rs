@@ -448,28 +448,37 @@ impl CoreEngine {
         let mut all_items = Vec::new();
         let mut any_has_more = false;
         let mut next_cursor: Option<String> = None;
-        for pl in targets {
-            if let Ok((_, script, dir)) = self.load_plugin_bundle(&pl.id) {
+        // 每个源的搜索预算：以前是串行 for 循环 + 插件默认 30s 超时，N 个源就是 N 次等待之和；
+        // 现在并发跑（总耗时 = 最慢的那个源），单个源超 8s 直接放弃。
+        let per_source = std::time::Duration::from_secs(8);
+        let plugin_futs = targets.into_iter().map(|pl| async move {
+            let fut = async {
+                let (_, script, dir) = self.load_plugin_bundle(&pl.id).ok()?;
                 let mut arg = json!({ "keyword": keyword, "page": page });
                 if let Some(cur) = cursor {
                     if !cur.is_empty() {
                         arg["cursor"] = json!(cur);
                     }
                 }
-                if let Ok(raw) =
-                    invoke_idj1(pl.clone(), script, dir, "search".into(), arg, self.log_sink()).await
-                {
-                    let parsed = self.normalize_media_items(raw.get("items"), &pl);
-                    let pl_more = raw.get("hasMore").and_then(|v| v.as_bool()).unwrap_or(false);
-                    let pl_cur = opt_str_field(raw.get("nextCursor"));
-                    if pl_more || pl_cur.is_some() {
-                        any_has_more = true;
-                    }
-                    if next_cursor.is_none() && (!plugin_id.is_empty() || pl_cur.is_some()) {
-                        next_cursor = pl_cur;
-                    }
-                    all_items.extend(parsed);
+                let raw = invoke_idj1(pl.clone(), script, dir, "search".into(), arg, self.log_sink())
+                    .await
+                    .ok()?;
+                let parsed = self.normalize_media_items(raw.get("items"), &pl);
+                let pl_more = raw.get("hasMore").and_then(|v| v.as_bool()).unwrap_or(false);
+                let pl_cur = opt_str_field(raw.get("nextCursor"));
+                Some((parsed, pl_more, pl_cur))
+            };
+            tokio::time::timeout(per_source, fut).await.ok().flatten()
+        });
+        for res in futures_util::future::join_all(plugin_futs).await {
+            if let Some((parsed, pl_more, pl_cur)) = res {
+                if pl_more || pl_cur.is_some() {
+                    any_has_more = true;
                 }
+                if next_cursor.is_none() && (!plugin_id.is_empty() || pl_cur.is_some()) {
+                    next_cursor = pl_cur;
+                }
+                all_items.extend(parsed);
             }
         }
         let cms_sites: Vec<MacCmsSite> = {
@@ -488,8 +497,15 @@ impl CoreEngine {
                 Vec::new()
             }
         };
-        for site in cms_sites {
-            if let Ok(mut r) = maccms_search(&site, keyword, page).await {
+        for r in futures_util::future::join_all(cms_sites.into_iter().map(|site| async move {
+            tokio::time::timeout(per_source, maccms_search(&site, keyword, page))
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+        }))
+        .await
+        {
+            if let Some(mut r) = r {
                 if r.has_more {
                     any_has_more = true;
                 }

@@ -14,6 +14,7 @@ import 'ffi_bridge.dart';
 import 'http_proxy_override.dart';
 import 'models.dart';
 import 'novel_models.dart';
+import 'search_grouper.dart';
 import 'season_parser.dart';
 import 'tg_models.dart';
 
@@ -410,6 +411,8 @@ class AppController extends ChangeNotifier {
   bool searchHasMore = false;
   bool loadingMoreSearch = false;
   List<MediaItem> searchResults = [];
+  /// 被相关性过滤隐藏掉的条数（源返回的完全不相关结果）。
+  int searchHiddenCount = 0;
 
   // Source Speed-Test & Folder Session state
   final Map<String, int> sourceLatencyMs = {}; // >0 = ok ms, -1 = failed/timeout

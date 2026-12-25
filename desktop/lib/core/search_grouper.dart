@@ -83,6 +83,80 @@ class SearchResultGrouper {
     return cleaned.isEmpty ? base.toLowerCase() : cleaned;
   }
 
+  static final _cjkRe = RegExp(r'[\u3400-\u9FFF\uF900-\uFAFF\u3040-\u30FF\uAC00-\uD7AF]');
+
+  /// query 是否含中日韩字符。纯拉丁/拼音查询可能搜的是译名或拼音，不能按标题字面过滤。
+  static bool queryNeedsRelevanceFilter(String query) => _cjkRe.hasMatch(query);
+
+  static double _bigramDice(String a, String b) {
+    if (a.isEmpty || b.isEmpty) return 0;
+    if (a == b) return 1;
+    if (a.length < 2 || b.length < 2) return 0;
+    final counts = <String, int>{};
+    for (var i = 0; i < a.length - 1; i++) {
+      final bg = a.substring(i, i + 2);
+      counts[bg] = (counts[bg] ?? 0) + 1;
+    }
+    var overlap = 0;
+    for (var i = 0; i < b.length - 1; i++) {
+      final bg = b.substring(i, i + 2);
+      final rem = counts[bg] ?? 0;
+      if (rem > 0) {
+        overlap++;
+        counts[bg] = rem - 1;
+      }
+    }
+    return (2.0 * overlap) / ((a.length - 1) + (b.length - 1));
+  }
+
+  /// 与安卓 `SearchResultGrouper.searchRelevanceTier` 同规则：0 完全一致 / 1 前缀 /
+  /// 2 包含 / 3 副标题·标签·演员命中 / 4 近似 / 5 无关。
+  static int searchRelevanceTier(MediaItem item, String query) {
+    final qRaw = query.trim().toLowerCase();
+    final qNorm = normalizeTitle(query);
+    if (qRaw.isEmpty && qNorm.isEmpty) return 0;
+    final candNorm = normalizeTitle(item.title);
+    if (qNorm.isNotEmpty && candNorm == qNorm) return 0;
+    if (qNorm.isNotEmpty && candNorm.startsWith(qNorm)) return 1;
+    if (qNorm.isNotEmpty &&
+        (candNorm.contains(qNorm) || (candNorm.length >= 2 && qNorm.contains(candNorm)))) {
+      return 2;
+    }
+    if (qRaw.isNotEmpty) {
+      final sub = (item.subtitle ?? '').toLowerCase();
+      if (sub.contains(qRaw) ||
+          item.tags.any((t) => t.toLowerCase().contains(qRaw)) ||
+          item.actors.any((a) => a.toLowerCase().contains(qRaw))) {
+        return 3;
+      }
+    }
+    if (qNorm.length >= 2 && candNorm.length >= 2 && _bigramDice(candNorm, qNorm) >= 0.40) {
+      return 4;
+    }
+    return 5;
+  }
+
+  static List<MediaItem> rankByQuery(List<MediaItem> items, String query) {
+    if (query.trim().isEmpty || items.length <= 1) return items;
+    final indexed = items.asMap().entries.toList()
+      ..sort((a, b) {
+        final ta = searchRelevanceTier(a.value, query);
+        final tb = searchRelevanceTier(b.value, query);
+        if (ta != tb) return ta.compareTo(tb);
+        return a.key.compareTo(b.key);
+      });
+    return indexed.map((e) => e.value).toList();
+  }
+
+  /// 丢掉完全不相关（tier 5）的结果 —— 有的采集站/插件关键词没命中仍返回整页最新/推荐。
+  /// 返回 (保留项, 被隐藏条数)。空 query / 拉丁 query / 空列表原样返回。
+  static (List<MediaItem>, int) partitionRelevant(List<MediaItem> items, String query) {
+    final q = query.trim();
+    if (q.isEmpty || items.isEmpty || !queryNeedsRelevanceFilter(q)) return (items, 0);
+    final kept = items.where((it) => searchRelevanceTier(it, q) <= 4).toList();
+    return (kept, items.length - kept.length);
+  }
+
   static List<SearchResultGroup> group(
     List<MediaItem> items, {
     Set<String> pinnedSourceIds = const {},

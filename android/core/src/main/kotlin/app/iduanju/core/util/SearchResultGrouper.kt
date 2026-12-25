@@ -142,6 +142,26 @@ object SearchResultGrouper {
             .map { it.value }
     }
 
+    private val cjkRe = Regex("""[\u3400-\u9FFF\uF900-\uFAFF\u3040-\u30FF\uAC00-\uD7AF]""")
+
+    /**
+     * query 是否含中日韩字符。纯拉丁/拼音查询（"kuangbiao"、"squid"）可能搜的是译名或拼音，
+     * 此时不能按标题字面相关性过滤，否则会把源里的中文标题全误杀。
+     */
+    fun queryNeedsRelevanceFilter(query: String): Boolean = cjkRe.containsMatchIn(query)
+
+    /**
+     * 丢掉完全不相关（tier 5）的结果 —— 有些采集站/插件关键词没命中时仍返回整页最新/推荐，
+     * 以前只排序不过滤，垃圾条目会平铺在结果里（表现为「搜 A 出来一堆毫不相干的剧」）。
+     * 返回 (保留项, 被隐藏条数)。空 query / 拉丁 query / 空列表一律原样返回。
+     */
+    fun partitionRelevant(items: List<HGSeries>, query: String): Pair<List<HGSeries>, Int> {
+        val q = query.trim()
+        if (q.isEmpty() || items.isEmpty() || !queryNeedsRelevanceFilter(q)) return items to 0
+        val kept = items.filter { searchRelevanceTier(it, q) <= 4 }
+        return kept to (items.size - kept.size)
+    }
+
     fun group(
         items: List<HGSeries>,
         sourceOf: (HGSeries) -> String = { inferSourceId(it.seriesId) },

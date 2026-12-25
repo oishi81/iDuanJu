@@ -1078,6 +1078,7 @@ extension AppControllerPluginsExt on AppController {
       searchNextCursor = null;
       searchHasMore = false;
       searchResults = [];
+      searchHiddenCount = 0;
     }
     notifyListeners();
     try {
@@ -1140,6 +1141,13 @@ extension AppControllerPluginsExt on AppController {
         }
         searchPage = page;
         searchNextCursor = res['nextCursor']?.toString();
+      }
+      // 首屏结果按相关性排序并丢掉完全不相关的（源关键词没命中仍返回整页推荐的情况）。
+      if (!loadMore) {
+        final (kept, dropped) =
+            SearchResultGrouper.partitionRelevant(searchResults, q);
+        searchHiddenCount = dropped;
+        searchResults = SearchResultGrouper.rankByQuery(kept, q);
       }
     } catch (e) {
       showToast('聚合搜索失败：$e');

@@ -54,6 +54,30 @@ class SearchResultGrouperTest {
     }
 
     @Test
+    fun partitionRelevantDropsUnrelatedSourceFiller() {
+        val real = HGSeries(seriesId = "p.a:1", title = "低智商犯罪", episodeCount = 24)
+        val prefix = HGSeries(seriesId = "p.b:2", title = "低智商犯罪 第二季", episodeCount = 12)
+        val junk = HGSeries(seriesId = "p.c:3", title = "野佛", episodeCount = 40)
+        val translated = HGSeries(seriesId = "p.d:4", title = "Distant Mediocre Bittern")
+
+        val (kept, dropped) = SearchResultGrouper.partitionRelevant(
+            listOf(real, junk, prefix, translated),
+            "低智商犯罪",
+        )
+        assertEquals(listOf("p.a:1", "p.b:2"), kept.map { it.seriesId })
+        assertEquals(2, dropped)
+    }
+
+    @Test
+    fun partitionRelevantKeepsEverythingForLatinQueries() {
+        val a = HGSeries(seriesId = "p.a:1", title = "低智商犯罪")
+        val b = HGSeries(seriesId = "p.a:2", title = "野佛")
+        val (kept, dropped) = SearchResultGrouper.partitionRelevant(listOf(a, b), "dizhishangfanzui")
+        assertEquals(2, kept.size)
+        assertEquals(0, dropped)
+    }
+
+    @Test
     fun rankByQueryAndGroupPromotesExactAndMatchingResultsOverFiller() {
         val filler1 = HGSeries(seriesId = "p.a:1", title = "龙的盛宴", episodeCount = 417)
         val filler2 = HGSeries(seriesId = "p.a:2", title = "漂亮的恶意", episodeCount = 72)

@@ -78,11 +78,12 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInHorizontally
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 private object AndroidPinyinMatcher {
     private val cache = java.util.concurrent.ConcurrentHashMap<String, Pair<String, String>>()
@@ -120,6 +121,9 @@ private object AndroidPinyinMatcher {
 private object HotCache { var hot: List<HGSeries> = emptyList() }
 internal fun clearSearchHotCache() { HotCache.hot = emptyList() }
 
+/** 全站并发里单个源的时间预算：超时就放弃该源（以前每个插件默认 30s 超时，一个卡住整页都在等）。 */
+private const val SOURCE_SEARCH_BUDGET_MS = 8_000L
+
 /** Kept with the page: opening a drama and coming back shows the same query, source, results and scroll position. */
 class SearchState : ViewModel() {
     val query = mutableStateOf("")
@@ -135,6 +139,11 @@ class SearchState : ViewModel() {
     val verify = mutableStateOf<app.iduanju.core.util.VerificationRequiredException?>(null)
     val gen = mutableIntStateOf(0)
     val pageNo = mutableIntStateOf(1)
+    /** 被相关性过滤隐藏掉的条数（全站并发里源返回的无关结果）。 */
+    val hiddenCount = mutableStateOf(0)
+    /** 全站并发流式进度：已返回源数 / 总源数。 */
+    val progressDone = mutableStateOf(0)
+    val progressTotal = mutableStateOf(0)
     val grid = LazyGridState()
     var started = false
 }
@@ -177,6 +186,9 @@ fun SearchScreen(
     var err by vm.err
     var verify by vm.verify
     var searchGen by vm.gen
+    var hiddenCount by vm.hiddenCount
+    var progressDone by vm.progressDone
+    var progressTotal by vm.progressTotal
 
     // Reactive multi-source list: enabled video/shortdrama/searchable-live plugins (zero built-in third-party sources)
     val sources by remember { derivedStateOf {
@@ -299,6 +311,11 @@ fun SearchScreen(
         loading = true
         err = null
         verify = null
+        if (reset) {
+            hiddenCount = 0
+            progressDone = 0
+            progressTotal = 0
+        }
         scope.launch {
             try {
                 if (reset) pageNo = 1
@@ -316,64 +333,90 @@ fun SearchScreen(
                 }
                 if (source != resolvedSrc) source = resolvedSrc
                 val src = resolvedSrc
-                val p = withContext(Dispatchers.IO) {
-                    suspend fun searchSingle(targetId: String): app.iduanju.core.hongguo.HGPage = when {
-                        targetId == "hongguo" -> ia.hongguo.search(q, cursor = if (reset) null else cursor)
-                        targetId == "huangguo" -> app.iduanju.core.hongguo.HGPage(ia.huangguo.search(q), false)
-                        targetId.startsWith("cms:") -> ia.cms.site(targetId.removePrefix("cms:"))?.let {
-                            app.iduanju.core.cms.MacCMS.search(it, q, reqPage)
-                        } ?: app.iduanju.core.hongguo.HGPage(emptyList(), false)
-                        else -> try {
-                            ia.plugins.video(targetId.removePrefix("plugin:")).search(q, reqPage, if (reset && src != "__all__" && !src.startsWith("folder:")) null else cursor)
-                        } catch (e: app.iduanju.core.plugin.PluginException) {
-                            throw Exception(e.friendly)
-                        }
+                suspend fun searchSingle(targetId: String): app.iduanju.core.hongguo.HGPage = when {
+                    targetId == "hongguo" -> ia.hongguo.search(q, cursor = if (reset) null else cursor)
+                    targetId == "huangguo" -> app.iduanju.core.hongguo.HGPage(ia.huangguo.search(q), false)
+                    targetId.startsWith("cms:") -> ia.cms.site(targetId.removePrefix("cms:"))?.let {
+                        app.iduanju.core.cms.MacCMS.search(it, q, reqPage)
+                    } ?: app.iduanju.core.hongguo.HGPage(emptyList(), false)
+                    else -> try {
+                        ia.plugins.video(targetId.removePrefix("plugin:")).search(q, reqPage, if (reset && src != "__all__" && !src.startsWith("folder:")) null else cursor)
+                    } catch (e: app.iduanju.core.plugin.PluginException) {
+                        throw Exception(e.friendly)
                     }
+                }
 
-                    if (src == "__all__" || src.startsWith("folder:")) {
-                        val targets: List<String> = if (src.startsWith("folder:")) {
-                            val fid = src.removePrefix("folder:")
-                            val fKeys = ia.settings.homeFolders.firstOrNull { it.id == fid }?.sourceKeys?.toSet().orEmpty()
-                            sources.map { it.first }.filter { it in fKeys }.ifEmpty { sources.take(6).map { it.first } }
-                        } else {
-                            val pinned = ia.settings.pinnedSearchSources.toSet()
-                            sources.map { it.first }.sortedByDescending { it in pinned }.take(8)
-                        }
-                        val pagesList = kotlinx.coroutines.coroutineScope {
-                            targets.map { tid -> async { tid to runCatching { searchSingle(tid) }.getOrNull() } }.awaitAll()
-                        }.filter { it.second != null }
-                        val merged = ArrayList<HGSeries>()
-                        val seenIds = HashSet<String>()
-                        val srcPairs = ArrayList<Pair<String, String>>()
-                        var anyMore = false
-                        for ((tid, pg) in pagesList) {
-                            if (pg == null) continue
-                            if (pg.hasMore && pg.items.isNotEmpty()) anyMore = true
-                            for (it in pg.items) if (seenIds.add(it.seriesId)) {
-                                merged += it
-                                srcPairs += it.seriesId to tid
+                if (src == "__all__" || src.startsWith("folder:")) {
+                    val targets: List<String> = if (src.startsWith("folder:")) {
+                        val fid = src.removePrefix("folder:")
+                        val fKeys = ia.settings.homeFolders.firstOrNull { it.id == fid }?.sourceKeys?.toSet().orEmpty()
+                        sources.map { it.first }.filter { it in fKeys }.ifEmpty { sources.take(6).map { it.first } }
+                    } else {
+                        val pinned = ia.settings.pinnedSearchSources.toSet()
+                        sources.map { it.first }.sortedByDescending { it in pinned }.take(8)
+                    }
+                    if (reset) { items.clear(); vm.itemSources.clear() }
+                    progressDone = 0
+                    progressTotal = targets.size
+                    // 逐源流式：谁先返回先追加（配合 SOURCE_SEARCH_BUDGET_MS 单源超时，不再等最慢的那个）
+                    val ch = Channel<Pair<String, app.iduanju.core.hongguo.HGPage?>>(Channel.UNLIMITED)
+                    val producer = launch(Dispatchers.IO) {
+                        coroutineScope {
+                            for (tid in targets) launch {
+                                val pg = withTimeoutOrNull(SOURCE_SEARCH_BUDGET_MS) {
+                                    try {
+                                        searchSingle(tid)
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        null
+                                    }
+                                }
+                                ch.trySend(tid to pg)
                             }
                         }
-                        val ranked = SearchResultGrouper.rankByQuery(merged, q)
-                        Triple(app.iduanju.core.hongguo.HGPage(ranked, anyMore && ranked.isNotEmpty()), srcPairs, src)
-                    } else {
-                        val single = searchSingle(src)
-                        val rankedItems = if (reset) SearchResultGrouper.rankByQuery(single.items, q) else single.items
-                        Triple(single.copy(items = rankedItems), rankedItems.map { it.seriesId to src }, src)
+                        ch.close()
                     }
+                    val acc = ArrayList<HGSeries>()
+                    val seenIds = HashSet<String>()
+                    while (true) {
+                        val res = ch.receiveCatching()
+                        val pair = res.getOrNull() ?: break
+                        if (myGen != searchGen) { producer.cancel(); return@launch }
+                        val tid = pair.first
+                        val pg = pair.second
+                        progressDone += 1
+                        if (pg != null && pg.items.isNotEmpty()) {
+                            for (s in pg.items) if (seenIds.add(s.seriesId)) {
+                                vm.itemSources[s.seriesId] = tid
+                                acc += s
+                            }
+                            val (kept, dropped) = SearchResultGrouper.partitionRelevant(acc, q)
+                            hiddenCount = dropped
+                            val ranked = SearchResultGrouper.rankByQuery(kept, q)
+                            items.clear()
+                            items.addAll(ranked)
+                        }
+                    }
+                    // 全站并发没有统一游标：只展示各源第一页的合并结果，不再滚动自动重搜（那是「越滚越等」的来源）。
+                    cursor = null
+                    hasMore = false
+                } else {
+                    val single = withContext(Dispatchers.IO) { searchSingle(src) }
+                    val pageItems = if (reset) {
+                        val (kept, dropped) = SearchResultGrouper.partitionRelevant(single.items, q)
+                        hiddenCount = dropped
+                        SearchResultGrouper.rankByQuery(kept, q)
+                    } else single.items
+                    if (myGen != searchGen) return@launch
+                    if (reset) { items.clear(); vm.itemSources.clear() }
+                    for (s in pageItems) vm.itemSources[s.seriesId] = src
+                    val seen = items.mapTo(HashSet()) { it.seriesId }
+                    items.addAll(pageItems.filter { seen.add(it.seriesId) })
+                    cursor = single.nextCursor
+                    hasMore = single.hasMore && single.items.isNotEmpty()
                 }
-                if (myGen != searchGen) return@launch
-                val (pageData, srcPairs, _) = p
                 pageNo = reqPage + 1
-                if (reset) {
-                    items.clear()
-                    vm.itemSources.clear()
-                }
-                for ((sid, tid) in srcPairs) vm.itemSources[sid] = tid
-                val seen = items.mapTo(HashSet()) { it.seriesId }
-                items.addAll(pageData.items.filter { seen.add(it.seriesId) })
-                cursor = pageData.nextCursor
-                hasMore = pageData.hasMore && pageData.items.isNotEmpty()
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: app.iduanju.core.util.VerificationRequiredException) {
@@ -537,7 +580,13 @@ fun SearchScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     Text(
-                                        if (groupSameTitle) "已聚合 ${groups.size} 部（共 ${items.size} 条）" else "平铺显示 · 共 ${items.size} 条",
+                                        buildString {
+                                            append(if (groupSameTitle) "已聚合 ${groups.size} 部（共 ${items.size} 条）" else "平铺显示 · 共 ${items.size} 条")
+                                            if (hiddenCount > 0) append(" · 已隐藏 $hiddenCount 条不相关")
+                                            if (loading && progressTotal > 0 && progressDone < progressTotal) {
+                                                append(" · 已返回 $progressDone/$progressTotal 源")
+                                            }
+                                        },
                                         color = c.secondary,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Medium,
@@ -582,12 +631,24 @@ fun SearchScreen(
                             err != null -> item("state", full, "state") { ErrorState("加载失败", note = err) { loadMore(true) } }
                             else -> item("state", full, "state") {
                                 EmptyState("无搜索结果", icon = Icons.Filled.Search,
-                                    note = "没有找到与“$submitted”相关的内容" + if (sources.size > 1) "，可点击上方片源标签切换其他站源检索" else "")
+                                    note = if (hiddenCount > 0) {
+                                        "没有找到与“$submitted”相关的内容，已隐藏 $hiddenCount 条不相关结果（可切换上方片源重试）"
+                                    } else {
+                                        "没有找到与“$submitted”相关的内容" + if (sources.size > 1) "，可点击上方片源标签切换其他站源检索" else ""
+                                    })
                             }
                         } else item("footer", full, "footer") {
                             Box(Modifier.fillMaxWidth().padding(8.dp), contentAlignment = Alignment.Center) {
                                 when {
-                                    loading -> GlassSpinner(size = 24.dp)
+                                    loading -> Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        GlassSpinner(size = 24.dp)
+                                        if (progressTotal > 0 && progressDone < progressTotal) {
+                                            Text("已返回 $progressDone/$progressTotal 源…", color = c.tertiary, fontSize = 12.sp)
+                                        }
+                                    }
                                     v != null -> app.iduanju.huangguo.VerifyRequiredState(v) { loadMore(false) }
                                     err != null -> GlassTextButton("$err · 点击重试", fontSize = 13.sp) { loadMore(false) }
                                     !hasMore -> Text("没有更多了", color = c.tertiary, fontSize = 12.sp)

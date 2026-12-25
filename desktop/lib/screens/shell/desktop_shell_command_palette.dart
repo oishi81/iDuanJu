@@ -309,9 +309,12 @@ extension _DesktopShellCommandPaletteExt on _DesktopShellState {
                       child: Row(
                         children: [
                           Text(
-                            _groupSameTitle
-                                ? '已聚合 ${groups.length} 部（共 ${ctrl.searchResults.length} 条）'
-                                : '平铺显示 · 共 ${ctrl.searchResults.length} 条',
+                            (_groupSameTitle
+                                    ? '已聚合 ${groups.length} 部（共 ${ctrl.searchResults.length} 条）'
+                                    : '平铺显示 · 共 ${ctrl.searchResults.length} 条') +
+                                (ctrl.searchHiddenCount > 0
+                                    ? ' · 已隐藏 ${ctrl.searchHiddenCount} 条不相关'
+                                    : ''),
                             style: TextStyle(color: c.secondary, fontSize: 11.5, fontWeight: FontWeight.w600),
                           ),
                           const Spacer(),
