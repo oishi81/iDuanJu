@@ -779,9 +779,8 @@ object MusicProviderHub {
         val owners = targets.map { it.id to it.name } + mfTargets.map { it.pluginID to it.name }
         val builtin = coroutineScope {
             suspend fun builtinOf(kind: MusicSourceKind, load: suspend () -> List<MusicChart>): List<MusicChart> {
-                synchronized(chartCache) {
-                    if (!force) chartCache[kind]?.takeIf { now - it.fetchedAtMs < 10 * 60_000L }?.let { return it.charts }
-                }
+                val cached = synchronized(chartCache) { chartCache[kind] }
+                if (!force && cached != null && now - cached.fetchedAtMs < 10 * 60_000L) return cached.charts
                 val fetched = runCatching { load() }.getOrDefault(emptyList())
                 if (fetched.isNotEmpty()) synchronized(chartCache) { chartCache[kind] = ChartCacheEntry(now, fetched) }
                 return fetched

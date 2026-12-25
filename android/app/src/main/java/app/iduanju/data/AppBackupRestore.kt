@@ -370,7 +370,7 @@ private fun AppBackup.upsertPluginIndex(
 }
 
 /** 合并便携数据；返回这次从云端真正拉下来的进度（合并后仍在资料库里的远端更新记录）。 */
-private fun AppBackup.mergePortable(ctx: Context, app: IdjApp, portable: JSONObject): List<WatchProgress> {
+private suspend fun AppBackup.mergePortable(ctx: Context, app: IdjApp, portable: JSONObject): List<WatchProgress> {
     // Watch progress + LWW deletion tombstones
     val progList = ArrayList<WatchProgress>()
     portable.optJSONArray("progress")?.let { arr ->

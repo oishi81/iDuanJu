@@ -110,13 +110,21 @@ jobs:
         working-directory: android
         shell: bash
         run: |
+          set -o pipefail
           chmod +x gradlew
+          LOG="${RUNNER_TEMP}/ci.log"
           for attempt in 1 2 3; do
-            ./gradlew :app:assembleRelease --stacktrace && exit 0
-            ./gradlew :app:assembleRelease -Pidj.python=true --stacktrace && exit 0
+            ./gradlew :app:assembleRelease --stacktrace 2>&1 | tee -a "$LOG" && exit 0
+            ./gradlew :app:assembleRelease -Pidj.python=true --stacktrace 2>&1 | tee -a "$LOG" && exit 0
             if [ "$attempt" -eq 3 ]; then exit 1; fi
             sleep $((attempt * 20))
           done
+      - name: Publish failure log
+        if: failure()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci_publish_log.sh "${RUNNER_TEMP}/ci.log"
       - uses: actions/upload-artifact@v4
         with:
           name: android-apk
