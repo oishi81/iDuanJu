@@ -421,6 +421,8 @@ extension AppControllerPlaybackExt on AppController {
     _awaitingOpenResult = false;
     _pendingOpenError = null;
     _retriedFreshPlay = isAutoRefresh;
+    _recoveryAnchor = null;
+    if (!isAutoRefresh) _recoveryAttempts = 0;
     _episodeWatchedMs = 0;
     _episodeWatchTickAt = null;
     _lastProgressSaveAt = null;
@@ -674,6 +676,8 @@ extension AppControllerPlaybackExt on AppController {
   Future<void> selectStream(int index) async {
     final streams = activePlayResult?.streams ?? const [];
     if (index < 0 || index >= streams.length) return;
+    // 手动切清晰度 / 断流换流都要接着原来的播放点（必须在 stop() 之前取：stop 会把 position 清零）
+    final anchor = _recoveryAnchor ?? _capturePlaybackAnchor();
     final gen = ++_playGen;
     _prebufferScheduledGen = -1;
     _advancingFromCompletion = false;
@@ -695,6 +699,9 @@ extension AppControllerPlaybackExt on AppController {
       await videoPlayer.open(_buildVideoMedia(s.playableUrl, s.headers));
       if (_disposed || gen != _playGen) return;
       await videoPlayer.setRate(effectiveVideoRate);
+      _recoveryAnchor = anchor;
+      await _seekToRecoveryAnchor(gen, anchor);
+      if (_disposed || gen != _playGen) return;
       _openingVideo = false;
       _flushPendingOpenError(gen);
       _checkMarkFirstFrameReady();

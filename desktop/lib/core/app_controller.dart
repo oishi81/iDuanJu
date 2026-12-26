@@ -250,6 +250,12 @@ class AppController extends ChangeNotifier {
   bool _awaitingOpenResult = false;
   String? _pendingOpenError;
   bool _retriedFreshPlay = false;
+  /// 断流/切清晰度恢复时的续播锚点：同一轮恢复里保持不变（stop() 会把 position 归零，
+  /// 提前 EOF 也会把位置挪到片尾，必须在失败当下先取出来）。
+  Duration? _recoveryAnchor;
+  /// 本次播放内的自动恢复次数，对齐安卓 PlayerSession.MAX_AUTO_SWITCHES = 3。
+  int _recoveryAttempts = 0;
+  static const int _kMaxRecoveryAttempts = 3;
   Timer? _blackScreenWatchdog;
   final Map<String, _CachedEpisodePlay> _episodePlayCache = {};
   final Set<String> prebufferedEpisodeKeys = {};
@@ -303,7 +309,7 @@ class AppController extends ChangeNotifier {
   List<AppReleaseInfo> releaseList = const [];
   bool isInstalledWindows = false;
   String? installingReleaseTag;
-  String get appVersion => (core?.appVersion.isNotEmpty ?? false) ? core!.appVersion : '1.0.49';
+  String get appVersion => (core?.appVersion.isNotEmpty ?? false) ? core!.appVersion : '1.0.50';
   final Map<String, Future<bool>> _inflightDomainAuth = {};
   final Map<String, DateTime> _deniedDomainAuthUntil = {};
   Future<void> _domainDialogSerial = Future.value();
@@ -688,6 +694,7 @@ class AppController extends ChangeNotifier {
               await _handlePlaybackFailure(
                 '播放中断（eof）：${_lastMidPlaybackError ?? 'stream ended early'}',
                 gen,
+                midStreamBreak: true,
               );
             }());
             return;
@@ -915,6 +922,9 @@ class AppController extends ChangeNotifier {
     if (shouldMarkFirstFrameReady(width: w, height: h, position: pos, buffering: buffering)) {
       videoFirstFrameReady = true;
       playerBuffering = buffering;
+      // 首帧出来 = 本轮播放已恢复稳定：清掉恢复锚点与重试计数（对齐安卓 refill）。
+      _recoveryAnchor = null;
+      _recoveryAttempts = 0;
       _blackScreenWatchdog?.cancel();
       notifyListeners();
       _schedulePrebufferNextEpisodes(_playGen);
@@ -988,10 +998,34 @@ class AppController extends ChangeNotifier {
     } catch (_) {}
   }
 
+  /// 失败/恢复当下取一次续播锚点（必须在 stop() 之前调用：stop 会把 position 清零）。
+  Duration _capturePlaybackAnchor() {
+    final pos = videoPlayer.state.position;
+    if (pos <= Duration.zero) return Duration.zero;
+    final dur = videoPlayer.state.duration;
+    // 已经到片尾的不留锚点（正常播完），否则会立刻再次 EOF。
+    if (dur > Duration.zero && dur - pos < const Duration(seconds: 3)) return Duration.zero;
+    return pos;
+  }
+
+  /// 重新 open 之后把播放点 seek 回锚点（与 playEpisode 的续播写法一致，留 220ms 给 duration 就绪）。
+  Future<void> _seekToRecoveryAnchor(int gen, Duration anchor) async {
+    if (anchor.inMilliseconds <= 1000) return;
+    await Future<void>.delayed(const Duration(milliseconds: 220));
+    if (_disposed || gen != _playGen) return;
+    final dur = videoPlayer.state.duration;
+    if (dur > Duration.zero && anchor >= dur - const Duration(seconds: 2)) return;
+    try {
+      await videoPlayer.seek(anchor);
+    } catch (_) {}
+  }
+
   Future<void> _fallbackToSoftwareDecode(int gen) async {
     if (_disposed || gen != _playGen || _activeStreamUrl == null || _activeStreamUrl!.isEmpty) {
       return;
     }
+    _recoveryAnchor ??= _capturePlaybackAnchor();
+    final anchor = _recoveryAnchor ?? Duration.zero;
     usingSoftwareFallback = true;
     playerBuffering = true;
     notifyListeners();
@@ -1005,6 +1039,7 @@ class AppController extends ChangeNotifier {
       _awaitingOpenResult = true;
       await videoPlayer.open(_buildVideoMedia(_activeStreamUrl!, _activeStreamHeaders));
       await videoPlayer.setRate(effectiveVideoRate);
+      await _seekToRecoveryAnchor(gen, anchor);
     } catch (_) {}
     _openingVideo = false;
     if (_disposed || gen != _playGen) return;
@@ -1013,22 +1048,33 @@ class AppController extends ChangeNotifier {
     _armBlackScreenWatchdog(gen);
   }
 
-  Future<void> _handlePlaybackFailure(String err, int gen) async {
+  Future<void> _handlePlaybackFailure(String err, int gen, {bool midStreamBreak = false}) async {
     if (_disposed || gen != _playGen) return;
 
     final isOpenErr = isStreamOpenOrNetworkError(err);
     final proxyReason = await _queryProxyLastError(_activeStreamUrl);
     if (_disposed || gen != _playGen) return;
 
+    _recoveryAnchor ??= _capturePlaybackAnchor();
+    // 0) 对齐安卓 MAX_AUTO_SWITCHES：一轮播放里最多自动恢复 3 次，用尽就报错浮层，避免无限换流。
+    if (++_recoveryAttempts > _kMaxRecoveryAttempts) {
+      _blackScreenWatchdog?.cancel();
+      playerBuffering = false;
+      playerError = formatPlaybackFailureMessage(err, proxyReason: proxyReason);
+      notifyListeners();
+      return;
+    }
+
     // 1) Pure hardware-decoder errors keep current quality and switch to software decode first.
-    if (!isOpenErr && !usingSoftwareFallback && _activeStreamUrl != null && _activeStreamUrl!.isNotEmpty) {
+    //    断流（midStreamBreak）不是解码问题，换软解没用，跳过直接去刷新线路/换流。
+    if (!midStreamBreak && !isOpenErr && !usingSoftwareFallback && _activeStreamUrl != null && _activeStreamUrl!.isNotEmpty) {
       await _fallbackToSoftwareDecode(gen);
       return;
     }
 
     // 2) For Failed-to-open / HTTP / proxy failures on online episodes, evict stale play cache
     //    and automatically re-resolve fresh URLs via plugin.play once before surfacing an error.
-    if (isOpenErr &&
+    if ((isOpenErr || midStreamBreak) &&
         activeDetail != null &&
         !isDirectPluginId(activeDetail!.pluginId) &&
         activeLiveChannelTitle == null) {
@@ -1082,6 +1128,8 @@ class AppController extends ChangeNotifier {
     _awaitingOpenResult = false;
     _pendingOpenError = null;
     _retriedFreshPlay = false;
+    _recoveryAnchor = null;
+    _recoveryAttempts = 0;
     _episodeWatchedMs = 0;
     _episodeWatchTickAt = null;
     _lastProgressSaveAt = null;
