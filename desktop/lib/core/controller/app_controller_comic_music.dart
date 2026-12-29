@@ -539,7 +539,9 @@ extension AppControllerComicMusicExt on AppController {
       } catch (_) {}
       return;
     }
-    const maxQueue = 60;
+    // 本机会话存整个队列（上限 2000 首）：重启恢复后随机/列表模式仍覆盖整张歌单。
+    // 跨端同步归档里的 60 首窗口由 Rust 导出时再截（sync/music.rs 的 MAX_PLAYBACK_QUEUE）。
+    const maxQueue = 2000;
     final pos = musicSessionNeedsLoad ? musicPendingResume : musicPosition;
     final queue = musicQueue;
     final rawIndex = musicQueueIndex < 0 ? 0 : musicQueueIndex;

@@ -8,8 +8,8 @@ use crate::security::{is_safe_plugin_component, is_safe_plugin_entry, plugin_dir
 use crate::sync::doc::{SyncDoc, Tombstones};
 use crate::sync::music::{
     canonical_track_key, dedup_local_music_favorites, dedup_local_music_playlists,
-    export_favorites_with_cleanup, export_playlists, overlay_by_id, playlist_from_portable,
-    portable_track_id, track_from_portable,
+    export_favorites_with_cleanup, export_playlists, overlay_by_id, playback_for_sync,
+    playlist_from_portable, portable_track_id, track_from_portable,
 };
 use crate::sync::view::write_portable;
 use crate::telegram::models::{TgChannel, TgRule};
@@ -719,7 +719,8 @@ impl LibraryStore {
                             .and_then(|v| v.as_i64())
                             .unwrap_or(0);
                         if local_ts >= remote_ts {
-                            mobj.insert("playback".into(), pb.clone());
+                            // 本机 state 存全量队列，导出归档只带当前曲目附近最多 60 首（控制归档体积）
+                            mobj.insert("playback".into(), playback_for_sync(pb));
                         }
                     }
                 }

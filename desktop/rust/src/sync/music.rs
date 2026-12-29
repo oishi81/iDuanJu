@@ -650,6 +650,38 @@ pub fn dedup_local_music_playlists(list: &mut Vec<MusicPlaylist>) -> bool {
 /// `portable.music.playback.queue` 最多带多少首（当前曲目附近），避免整张千首歌单塞进归档。
 pub const MAX_PLAYBACK_QUEUE: usize = 60;
 
+/// 本机 `PersistedState.music_playback` 最多存多少首队列：重启恢复要还原整张歌单，
+/// 只留 60 首窗口会让随机/列表模式永远在那 60 首里打转。
+pub const MAX_LOCAL_PLAYBACK_QUEUE: usize = 2000;
+
+/// 跨端同步用：把本机全量播放会话截成「当前曲目附近最多 [MAX_PLAYBACK_QUEUE] 首」的窗口（`index` 同步平移）。
+/// 队列没超过窗口时原样返回。
+pub fn playback_for_sync(pb: &Value) -> Value {
+    let Some(queue) = pb.get("queue").and_then(|v| v.as_array()) else {
+        return pb.clone();
+    };
+    if queue.len() <= MAX_PLAYBACK_QUEUE {
+        return pb.clone();
+    }
+    let idx = pb
+        .get("index")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0)
+        .clamp(0, (queue.len() - 1) as i64) as usize;
+    let start = idx
+        .saturating_sub(MAX_PLAYBACK_QUEUE / 2)
+        .min(queue.len() - MAX_PLAYBACK_QUEUE);
+    let mut out = pb.clone();
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert(
+            "queue".into(),
+            Value::Array(queue[start..start + MAX_PLAYBACK_QUEUE].to_vec()),
+        );
+        obj.insert("index".into(), json!((idx - start) as i64));
+    }
+    out
+}
+
 /// 桌面口径（`loop` / `single` / `shuffle`）→ 跨端统一口径（与 iOS `MusicPlayMode` rawValue 一致）。
 pub fn playback_play_mode_to_portable(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {

@@ -628,7 +628,8 @@ class MusicStore(private val ctx: Context) {
 
     internal fun savePlaybackSession(session: MusicPlaybackSession?) {
         playbackSession = session
-        playbackSessionStore.save(session)
+        // 存整个队列，编码+写盘走后台线程（主线程每 15 秒一次的轮询里调用）
+        playbackSessionStore.saveAsync(session)
     }
 
     val enabledOnlineSources: List<MusicSourceKind>

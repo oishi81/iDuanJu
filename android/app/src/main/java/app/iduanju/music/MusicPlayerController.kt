@@ -442,21 +442,16 @@ class MusicPlayerController(
             return
         }
         val posSec = if (sessionNeedsLoad) pendingResumeSec else currentTime.coerceAtLeast(0.0)
-        val max = app.iduanju.data.MusicPlaybackSessionStore.MAX_QUEUE_TRACKS
-        val start = if (queue.size > max) (currentIndex - max / 2).coerceIn(0, queue.size - max) else 0
-        val count = minOf(queue.size, max)
-        val idx = (currentIndex - start).coerceIn(0, (count - 1).coerceAtLeast(0))
-        // 先去抖再造队列副本 / 序列化：播放时 poller 每 250ms 调一次这里
-        val key = "${track.id}|$count|$idx|${playMode.name}"
+        // 本机持久化存整个队列（重启后随机/列表模式仍覆盖整张歌单）；同步归档的 60 首窗口由 encodeForSync 负责
+        val key = "${track.id}|${queue.size}|$currentIndex|${playMode.name}"
         if (!force && key == lastSavedSessionKey && kotlin.math.abs(posSec - lastSavedSessionSec) < SESSION_SAVE_INTERVAL_SEC) return
         lastSavedSessionKey = key
         lastSavedSessionSec = posSec
-        val tracks = if (queue.size <= max) queue.toList() else queue.subList(start, start + max).toList()
         store.savePlaybackSession(
             app.iduanju.data.MusicPlaybackSession(
                 track = track,
-                queue = tracks,
-                index = idx,
+                queue = queue.toList(),
+                index = currentIndex.coerceIn(0, (queue.size - 1).coerceAtLeast(0)),
                 positionSec = posSec,
                 playMode = playMode,
                 updatedAtMs = System.currentTimeMillis(),

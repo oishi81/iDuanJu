@@ -12,7 +12,7 @@ use crate::plugin_runtime::invoke_idj1;
 use crate::proxy::ProxyTicket;
 use crate::security::{is_blocked_private_host, is_safe_playback_url};
 use crate::sync::music::{
-    canonical_track_key, playback_play_mode_to_portable, track_to_portable, MAX_PLAYBACK_QUEUE,
+    canonical_track_key, playback_play_mode_to_portable, track_to_portable, MAX_LOCAL_PLAYBACK_QUEUE,
 };
 use futures_util::future::join_all;
 use serde_json::{json, Value};
@@ -2000,22 +2000,31 @@ impl CoreEngine {
         let mut queue_portable: Vec<Value> = if queue.is_empty() {
             vec![track_to_portable(&track)]
         } else {
-            queue.iter().take(MAX_PLAYBACK_QUEUE).map(track_to_portable).collect()
+            // 本机 state 存整个队列（超过 MAX_LOCAL_PLAYBACK_QUEUE 才居中截断并平移 index），
+            // 重启后随机/列表模式仍能覆盖整张歌单；跨端同步归档里的 60 首窗口由 playback_for_sync 导出时再截
+            queue.iter().map(track_to_portable).collect()
         };
         let track_portable = track_to_portable(&track);
         if !queue_portable.iter().any(|t| t.get("id") == track_portable.get("id")) {
             queue_portable.insert(0, track_portable.clone());
         }
-        let index = p
+        let mut index = p
             .get("index")
             .and_then(|v| v.as_i64())
             .unwrap_or(0)
             .max(0)
-            .min(queue_portable.len().saturating_sub(1) as i64);
+            .min(queue_portable.len().saturating_sub(1) as i64) as usize;
+        if queue_portable.len() > MAX_LOCAL_PLAYBACK_QUEUE {
+            let start = index
+                .saturating_sub(MAX_LOCAL_PLAYBACK_QUEUE / 2)
+                .min(queue_portable.len() - MAX_LOCAL_PLAYBACK_QUEUE);
+            queue_portable = queue_portable[start..start + MAX_LOCAL_PLAYBACK_QUEUE].to_vec();
+            index -= start;
+        }
         let session = json!({
             "track": track_portable,
             "queue": queue_portable,
-            "index": index,
+            "index": index as i64,
             "positionMs": p.get("positionMs").and_then(|v| v.as_i64()).unwrap_or(0).max(0),
             "playMode": playback_play_mode_to_portable(
                 p.get("playMode").and_then(|v| v.as_str()).unwrap_or("loop")

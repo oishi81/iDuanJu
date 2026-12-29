@@ -130,6 +130,62 @@ fn music_playback_session_round_trips_and_keeps_newer_timestamp() {
 }
 
 #[test]
+fn music_playback_keeps_full_local_queue_but_sync_window_is_60() {
+    use super::music::{playback_session_to_desktop_view, track_to_portable, MAX_PLAYBACK_QUEUE};
+
+    let mut t = temp_store("music_playback_full_queue");
+    // 本机会话存整张 300 首队列（重启后随机/列表模式仍覆盖全库）
+    let queue: Vec<Value> = (0..300)
+        .map(|i| track_to_portable(&desktop_track(&format!("t{i:03}"))))
+        .collect();
+    let full = json!({
+        "track": queue[150],
+        "queue": queue,
+        "index": 150,
+        "positionMs": 1_000,
+        "playMode": "shuffle",
+        "updatedAtMs": 5_000,
+    });
+    t.store.state.music_playback = Some(full.clone());
+
+    // 快照给 Dart 的是全量队列（重启后恢复整张歌单）
+    let view = playback_session_to_desktop_view(&full);
+    assert_eq!(view["queue"].as_array().unwrap().len(), 300);
+    assert_eq!(view["index"], 150);
+
+    // 导出到同步归档：只带当前曲目附近 60 首，index 平移到窗口内；本机 state 仍是全量
+    let round = sync_round(&mut t.store, None, None);
+    let exported = &round.upload["portable"]["music"]["playback"];
+    let win = exported["queue"].as_array().unwrap();
+    assert_eq!(win.len(), MAX_PLAYBACK_QUEUE);
+    assert_eq!(win[0]["sourceTrackId"], "t120");
+    assert_eq!(win[59]["sourceTrackId"], "t179");
+    assert_eq!(exported["index"], 30);
+    assert_eq!(exported["track"]["sourceTrackId"], "t150");
+    assert_eq!(
+        t.store.state.music_playback.as_ref().unwrap()["queue"].as_array().unwrap().len(),
+        300
+    );
+
+    // 自己的导出再同步回来（时间戳相同不采用）不能把本机全量队列截成 60
+    let back = phone_archive(json!({ "music": { "playback": exported } }));
+    sync_round(&mut t.store, Some(&back), Some(&round.base));
+    assert_eq!(
+        t.store.state.music_playback.as_ref().unwrap()["queue"].as_array().unwrap().len(),
+        300
+    );
+
+    // 另一台设备更晚的会话（窗口 ≤60）仍按 LWW 采用，快照里就是那 60 首
+    let mut phone_newer = exported.clone();
+    phone_newer["updatedAtMs"] = json!(9_000);
+    let remote2 = phone_archive(json!({ "music": { "playback": phone_newer } }));
+    sync_round(&mut t.store, Some(&remote2), None);
+    let adopted = t.store.state.music_playback.as_ref().unwrap();
+    assert_eq!(adopted["updatedAtMs"], 9_000);
+    assert_eq!(adopted["queue"].as_array().unwrap().len(), MAX_PLAYBACK_QUEUE);
+}
+
+#[test]
 fn native_sections_only_come_from_the_same_round() {
     let mut t = temp_store("carry");
     let mut old = phone_archive(json!({}));
