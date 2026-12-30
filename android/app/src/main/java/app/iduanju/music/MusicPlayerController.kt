@@ -8,6 +8,7 @@ import android.content.IntentFilter
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
@@ -32,13 +33,16 @@ import androidx.media3.session.MediaSession
 import app.iduanju.MainActivity
 import app.iduanju.ui.player.DecoderCaps
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
@@ -65,6 +69,10 @@ enum class MusicPlayMode(val label: String) {
  * - Sleep timer with 30s smooth fade-out.
  */
 private const val MUSIC_PRE_RESOLVE_WINDOW_SEC = 60.0
+/** 单次音源解析总预算：到点按「解析失败」处理（自动换源/跳下一首），`isLoading` 不允许无限转圈。 */
+private const val RESOLVE_TOTAL_TIMEOUT_MS = 25_000L
+/** 回到前台时还在转圈超过这个时长，就认为是后台被系统限流/冻结卡住的解析，按当前进度重试同一首。 */
+private const val FOREGROUND_STUCK_RESOLVE_MS = 10_000L
 
 @OptIn(UnstableApi::class)
 class MusicPlayerController(
@@ -157,13 +165,15 @@ class MusicPlayerController(
     private var sleepJob: Job? = null
     private var preResolvedNext: Pair<String, MusicProviderHub.ResolvedAudio>? = null
     private var preResolvingId: String? = null
-    private var preResolveJob: Job? = null
+    private var preResolveJob: Deferred<MusicProviderHub.ResolvedAudio?>? = null
     /** 递增代际：切歌/换源后旧任务返回的结果一律丢弃（协程取消拦不住阻塞在 IO 上的解析）。 */
     private var preResolveGen = 0
     /** 已预解析失败过的曲目：同一首在一次播放里只尝试一次，避免 60 秒窗口内反复打音源。 */
     private var preResolveFailedId: String? = null
     /** 随机播放时提前定死的下一首 id，让预解析目标与 nextTrack() 实际播放的一致。 */
     private var shuffleNextId: String? = null
+    /** 本次加载（`isLoading = true`）开始的时刻（elapsedRealtime），用于回前台判断解析是否卡住。 */
+    private var loadStartedAtMs: Long = 0L
 
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -415,6 +425,20 @@ class MusicPlayerController(
         if (currentTrack == null) restoreSession(store.playbackSession)
     }
 
+    /**
+     * App 回到前台时调用。在后台解析音源时，系统会限流后台网络/冻结进程（前台服务被降级时尤其明显），
+     * 表现为一直转圈、回到前台几秒后才恢复。这里兜底：还在转圈且已经卡了超过 [FOREGROUND_STUCK_RESOLVE_MS]，
+     * 就按当前进度重试同一首（先重试、不直接跳走）。
+     */
+    fun onAppForeground() {
+        if (!isLoading) return
+        val track = currentTrack ?: return
+        val startedAt = loadStartedAtMs
+        if (startedAt <= 0L || SystemClock.elapsedRealtime() - startedAt < FOREGROUND_STUCK_RESOLVE_MS) return
+        startTrack(track, resumeSec = currentTime)
+        statusMessage = "已恢复解析「${track.title}」"
+    }
+
     /** 同步合并后拿到更新的会话：本机还没真正播起来（空会话或仍是恢复态）才采用，播放中不打扰。 */
     internal fun adoptSyncedSession(session: app.iduanju.data.MusicPlaybackSession?) {
         if (session == null) return
@@ -573,22 +597,25 @@ class MusicPlayerController(
         store.removeCachedFile(track)
         activeLoadJob?.cancel()
         isLoading = true
+        loadStartedAtMs = SystemClock.elapsedRealtime()
         statusMessage = "正在通过「${cfg.name}」重新解析…"
         activeLoadJob = scope.launch {
-            val resolved = LXMusicRuntime.resolveFromSource(
-                cfg = cfg,
-                track = track,
-                preferredQuality = store.settings.preferredQuality,
-                requireEnabled = false,
-            ) ?: MusicProviderHub.resolveStream(
-                track = track,
-                cachedFilePath = null,
-                enabledSources = store.enabledOnlineSources,
-                nasTracks = store.nasTracks,
-                cookies = store.cookieMap(),
-                autoFallback = store.settings.autoFallback,
-                preferredQuality = store.settings.preferredQuality,
-            )
+            val resolved = resolveWithTimeout {
+                LXMusicRuntime.resolveFromSource(
+                    cfg = cfg,
+                    track = track,
+                    preferredQuality = store.settings.preferredQuality,
+                    requireEnabled = false,
+                ) ?: MusicProviderHub.resolveStream(
+                    track = track,
+                    cachedFilePath = null,
+                    enabledSources = store.enabledOnlineSources,
+                    nasTracks = store.nasTracks,
+                    cookies = store.cookieMap(),
+                    autoFallback = store.settings.autoFallback,
+                    preferredQuality = store.settings.preferredQuality,
+                )
+            }
             if (currentTrack?.id != track.id) return@launch
             if (resolved != null) {
                 loadResolved(resolved, track, seekSec = resumeSec, autoPlay = wasPlaying)
@@ -617,17 +644,20 @@ class MusicPlayerController(
         val autoFallback = store.settings.autoFallback
         activeLoadJob?.cancel()
         isLoading = true
+        loadStartedAtMs = SystemClock.elapsedRealtime()
         statusMessage = "正在切换至 ${quality.label}…"
         activeLoadJob = scope.launch {
-            val resolved = MusicProviderHub.resolveStream(
-                track = track,
-                cachedFilePath = null,
-                enabledSources = enabled,
-                nasTracks = nas,
-                cookies = cookies,
-                autoFallback = autoFallback,
-                preferredQuality = quality,
-            )
+            val resolved = resolveWithTimeout {
+                MusicProviderHub.resolveStream(
+                    track = track,
+                    cachedFilePath = null,
+                    enabledSources = enabled,
+                    nasTracks = nas,
+                    cookies = cookies,
+                    autoFallback = autoFallback,
+                    preferredQuality = quality,
+                )
+            }
             if (currentTrack?.id != track.id) return@launch
             if (resolved != null) {
                 loadResolved(resolved, track, seekSec = resumeSec, autoPlay = wasPlaying)
@@ -740,8 +770,11 @@ class MusicPlayerController(
     private fun startTrack(track: MusicTrack, resumeSec: Double = 0.0) {
         activeLoadJob?.cancel()
         fadeJob?.cancel()
-        // 切歌：取走上一首预解析好的结果（命中就直接用），并作废仍在途的预解析（不打断已到手的结果）
+        // 切歌：取走上一首预解析好的结果（命中就直接用）
         val cachedPre = preResolvedNext?.takeIf { it.first == track.id }?.second
+        // 这一首的预解析还在途：接力 await 它的结果，别取消重来（后台最怕重新走一遍解析空窗）
+        val inflightPre = preResolveJob?.takeIf { it.isActive && preResolvingId == track.id }
+        if (inflightPre != null) preResolveJob = null
         invalidatePreResolve()
         // 先停掉上一首：新歌解析最长 35 秒，不能让旧音频继续响着（界面上已经是新歌了）
         exo?.pause()
@@ -756,6 +789,7 @@ class MusicPlayerController(
         activeLyricIndex = 0
         statusMessage = null
         isLoading = true
+        loadStartedAtMs = SystemClock.elapsedRealtime()
         persistSession(force = true)
 
         AppAudioArbiter.claim(AppAudioArbiter.Owner.MUSIC)
@@ -778,15 +812,24 @@ class MusicPlayerController(
                 }
             }
 
-            val resolved = cachedPre ?: MusicProviderHub.resolveStream(
-                track = track,
-                cachedFilePath = cachedPath,
-                enabledSources = enabled,
-                nasTracks = nas,
-                cookies = cookies,
-                autoFallback = autoFallback,
-                preferredQuality = preferredQuality,
-            )
+            val resolved: MusicProviderHub.ResolvedAudio? = cachedPre ?: if (inflightPre != null) {
+                // 接力在途的下一首预解析（它自己也有总预算，这里再兜一层超时）
+                withTimeoutOrNull(RESOLVE_TOTAL_TIMEOUT_MS) {
+                    runCatching { inflightPre.await() }.getOrNull()
+                }
+            } else {
+                resolveWithTimeout {
+                    MusicProviderHub.resolveStream(
+                        track = track,
+                        cachedFilePath = cachedPath,
+                        enabledSources = enabled,
+                        nasTracks = nas,
+                        cookies = cookies,
+                        autoFallback = autoFallback,
+                        preferredQuality = preferredQuality,
+                    )
+                }
+            }
 
             if (currentTrack?.id != track.id) {
                 lrcJob.cancel()
@@ -918,13 +961,41 @@ class MusicPlayerController(
         val cookies = store.cookieMap()
         val autoFb = store.settings.autoFallback
         val prefQ = store.settings.preferredQuality
-        preResolveJob = scope.launch {
-            val res = MusicProviderHub.resolveStream(nextTrack, cachedPath, enabled, nas, cookies, autoFb, prefQ)
-            // 期间切歌 / 换源 / 换音质 → 代际已变，结果作废（协程取消拦不住阻塞在 IO 上的解析）
-            if (gen != preResolveGen) return@launch
-            if (res != null) preResolvedNext = nextTrack.id to res else preResolveFailedId = nextTrack.id
-            if (preResolvingId == nextTrack.id) preResolvingId = null
-            preResolveJob = null
+        preResolveJob = scope.async {
+            val res = resolveWithTimeout {
+                MusicProviderHub.resolveStream(nextTrack, cachedPath, enabled, nas, cookies, autoFb, prefQ)
+            }
+            // 期间切歌 / 换源 / 换音质 → 代际已变，不再回写字段（结果仍能被接力方 await 拿走）
+            if (gen == preResolveGen) {
+                if (res != null) preResolvedNext = nextTrack.id to res else preResolveFailedId = nextTrack.id
+                if (preResolvingId == nextTrack.id) preResolvingId = null
+                preResolveJob = null
+            }
+            res
+        }
+    }
+
+    /**
+     * 给音源解析套总预算。阻塞在 OkHttp / QuickJS 里的解析取消不掉，所以放到独立子协程里 await
+     * （await 本身可取消，[withTimeoutOrNull] 才能真正生效）；超时按「解析失败」返回 null，
+     * 交给上层自动换源 / 跳下一首，`isLoading` 不允许无限转圈。
+     */
+    private suspend fun resolveWithTimeout(
+        block: suspend () -> MusicProviderHub.ResolvedAudio?,
+    ): MusicProviderHub.ResolvedAudio? {
+        val job = scope.async(Dispatchers.IO) {
+            try {
+                block()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
+        }
+        return try {
+            withTimeoutOrNull(RESOLVE_TOTAL_TIMEOUT_MS) { job.await() }
+        } finally {
+            job.cancel()
         }
     }
 
