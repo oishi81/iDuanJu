@@ -8,6 +8,7 @@ import android.content.IntentFilter
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.compose.runtime.getValue
@@ -69,10 +70,15 @@ enum class MusicPlayMode(val label: String) {
  * - Sleep timer with 30s smooth fade-out.
  */
 private const val MUSIC_PRE_RESOLVE_WINDOW_SEC = 60.0
-/** 单次音源解析总预算：到点按「解析失败」处理（自动换源/跳下一首），`isLoading` 不允许无限转圈。 */
-private const val RESOLVE_TOTAL_TIMEOUT_MS = 25_000L
-/** 回到前台时还在转圈超过这个时长，就认为是后台被系统限流/冻结卡住的解析，按当前进度重试同一首。 */
-private const val FOREGROUND_STUCK_RESOLVE_MS = 10_000L
+/**
+ * 单次音源解析总预算：到点按「解析失败」处理（自动换源/跳下一首），`isLoading` 不允许无限转圈。
+ * 必须 > LX 单轮预算 35s（`MusicLXSource.resolveAudio totalBudgetMs`）+ 主插件 20s，否则会误判「无可用源」。
+ */
+private const val RESOLVE_TOTAL_TIMEOUT_MS = 60_000L
+/** 回到前台时还在转圈超过这个时长（> 解析总预算），才认为是真的卡住并按当前进度重试同一首。 */
+private const val FOREGROUND_STUCK_RESOLVE_MS = 70_000L
+/** 解析期间 Partial WakeLock 的安全上限（防止异常路径泄漏）；正常路径在解析结束时立刻释放。 */
+private const val RESOLVE_WAKE_LOCK_TIMEOUT_MS = 120_000L
 
 @OptIn(UnstableApi::class)
 class MusicPlayerController(
@@ -88,6 +94,27 @@ class MusicPlayerController(
         .readTimeout(25, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
+
+    /**
+     * 解析音源期间持 Partial WakeLock。切歌空窗里 ExoPlayer 已经暂停（它自带的唤醒锁随播放状态释放），
+     * 灭屏后 CPU 会立刻休眠 → 解析线程 / 网络请求被冻结、协程超时定时器也不走，
+     * 表现就是「后台卡几分钟不播，切回前台才弹无可用源并跳过」。
+     */
+    private val resolveWakeLock: PowerManager.WakeLock =
+        (appCtx.getSystemService(Context.POWER_SERVICE) as PowerManager)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "idj:music-resolve")
+            .apply { setReferenceCounted(false) }
+    private var resolveWakeLocks = 0
+
+    private fun acquireResolveWakeLock() {
+        resolveWakeLocks++
+        runCatching { if (!resolveWakeLock.isHeld) resolveWakeLock.acquire(RESOLVE_WAKE_LOCK_TIMEOUT_MS) }
+    }
+
+    private fun releaseResolveWakeLock() {
+        resolveWakeLocks = (resolveWakeLocks - 1).coerceAtLeast(0)
+        if (resolveWakeLocks == 0) runCatching { if (resolveWakeLock.isHeld) resolveWakeLock.release() }
+    }
 
     var currentTrack by mutableStateOf<MusicTrack?>(null)
         private set
@@ -983,6 +1010,7 @@ class MusicPlayerController(
     private suspend fun resolveWithTimeout(
         block: suspend () -> MusicProviderHub.ResolvedAudio?,
     ): MusicProviderHub.ResolvedAudio? {
+        acquireResolveWakeLock()
         val job = scope.async(Dispatchers.IO) {
             try {
                 block()
@@ -996,6 +1024,7 @@ class MusicPlayerController(
             withTimeoutOrNull(RESOLVE_TOTAL_TIMEOUT_MS) { job.await() }
         } finally {
             job.cancel()
+            releaseResolveWakeLock()
         }
     }
 
