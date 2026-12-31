@@ -45,8 +45,8 @@ class MusicPlaybackService : MediaSessionService() {
                 }
             }
 
-            override fun handleCustomCommand(session: MediaSession, action: String, extras: Bundle?): Boolean =
-                inner.handleCustomCommand(session, action, extras ?: Bundle.EMPTY)
+            override fun handleCustomCommand(session: MediaSession, action: String, extras: Bundle): Boolean =
+                inner.handleCustomCommand(session, action, extras)
         })
     }
 
